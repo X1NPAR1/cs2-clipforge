@@ -4,6 +4,7 @@ mod crosshair;
 mod db;
 mod env;
 mod error;
+mod integrations;
 mod jobs;
 mod library;
 mod mapimg;
@@ -242,6 +243,46 @@ fn cancel_montage() {
 }
 
 #[tauri::command]
+fn faceit_has_key() -> bool {
+    integrations::has_key()
+}
+
+#[tauri::command]
+fn faceit_set_key(key: String) -> Cmd<()> {
+    integrations::set_key(&key)
+}
+
+#[tauri::command]
+async fn faceit_profile(nickname: String) -> Cmd<integrations::FaceitProfile> {
+    tauri::async_runtime::spawn_blocking(move || integrations::profile(&nickname)).await.map_err(|e| AppError::user(e.to_string()))?
+}
+
+/// Downloads a FACEIT demo into app data and imports it.
+#[tauri::command]
+async fn faceit_download(app: AppHandle, match_id: String) -> Cmd<library::MatchSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let dir = st.app_data.join("demos").join("faceit");
+        let id = match_id.clone();
+        let last = std::cell::Cell::new(std::time::Instant::now());
+        let dem = integrations::download(&match_id, &dir, &|got, total| {
+            if last.get().elapsed().as_millis() > 200 || got == total {
+                last.set(std::time::Instant::now());
+                let _ = app.emit("demo-download", serde_json::json!({ "match_id": id, "got": got, "total": total }));
+            }
+        })?;
+        library::import(&st.db, &dem)
+    })
+    .await
+    .map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+fn local_demos() -> Vec<integrations::LocalDemo> {
+    env::cs2_dir().map(|d| integrations::local_demos(&d)).unwrap_or_default()
+}
+
+#[tauri::command]
 fn match_stats(state: State<AppState>, id: String) -> Cmd<Vec<clipforge_domain::stats::PlayerStats>> {
     Ok(clipforge_domain::stats::compute(&library::match_data(&state.db, &id)?))
 }
@@ -366,6 +407,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             map_image,
             match_stats,
+            faceit_has_key,
+            faceit_set_key,
+            faceit_profile,
+            faceit_download,
+            local_demos,
             render_montage,
             cancel_montage,
             open_steam_profile,

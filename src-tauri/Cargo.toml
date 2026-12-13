@@ -43,6 +43,9 @@ tracing-appender = "0.2"
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 trash = "5"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+keyring = { version = "3", features = ["windows-native"] }
+flate2 = "1"
+zstd = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
 [target.'cfg(windows)'.dependencies]

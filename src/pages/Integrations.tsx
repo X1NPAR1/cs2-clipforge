@@ -1,61 +1,283 @@
-import { CheckCircle2, CircleDashed, ExternalLink } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import clsx from "clsx";
+import { CheckCircle2, CircleDashed, Download, ExternalLink, FileVideo, KeyRound, RefreshCw, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useApp } from "../app/store";
 import { PageTitle } from "../components/Shell";
-import { Button, Card, Tag } from "../components/ui";
-import { api } from "../lib/ipc";
-import type { EnvironmentStatus } from "../lib/types";
+import { Button, Card, ErrorBanner, Progress, Spinner, Tag } from "../components/ui";
+import { MapTile } from "../features/matches/MapTile";
+import { formatBytes, formatDate, mapName } from "../lib/format";
 import { t } from "../lib/i18n";
+import { api, errorMessage } from "../lib/ipc";
+import type { EnvironmentStatus, FaceitProfile, LocalDemo } from "../lib/types";
 
-export function Integrations() {
+const NICK_KEY = "clipforge.faceit.nickname";
+const readNick = () => {
+  try {
+    return localStorage.getItem(NICK_KEY) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+function FaceitCard() {
+  const loadMatches = useApp((s) => s.loadMatches);
+  const selectMatch = useApp((s) => s.selectMatch);
+  const go = useApp((s) => s.go);
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [keyInput, setKeyInput] = useState("");
+  const [nick, setNick] = useState(readNick);
+  const [profile, setProfile] = useState<FaceitProfile | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<{ id: string; got: number; total: number } | null>(null);
+
+  useEffect(() => {
+    api.faceitHasKey().then(setHasKey).catch(() => setHasKey(false));
+    const un = listen<{ match_id: string; got: number; total: number }>("demo-download", (e) => setBusy({ id: e.payload.match_id, got: e.payload.got, total: e.payload.total }));
+    return () => {
+      un.then((u) => u());
+    };
+  }, []);
+
+  async function search() {
+    setError(null);
+    setLoading(true);
+    try {
+      localStorage.setItem(NICK_KEY, nick.trim());
+    } catch {
+      /* remembering the nickname is optional */
+    }
+    try {
+      setProfile(await api.faceitProfile(nick));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function download(id: string) {
+    setError(null);
+    setBusy({ id, got: 0, total: 0 });
+    try {
+      const m = await api.faceitDownload(id);
+      await loadMatches();
+      selectMatch(m.id);
+      go("home");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Card className="flex min-h-0 flex-col p-5">
+      <div className="flex items-center justify-between">
+        <h2 className="text-[17px] font-semibold">FACEIT</h2>
+        {hasKey ? <Tag tone="success">{t("API key saved")}</Tag> : <Tag tone="neutral">{t("Not linked")}</Tag>}
+      </div>
+      {hasKey === false && (
+        <div className="mt-4 space-y-2">
+          <p className="text-[13px] text-muted">
+            {t("Create a free server-side API key at developers.faceit.com (App Studio → API keys) and paste it here. It is stored in Windows Credential Manager, never in plain files.")}
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+              aria-label={t("FACEIT API key")}
+              className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-s2 px-3 text-[13px] outline-none focus:border-accent"
+            />
+            <Button
+              variant="primary"
+              icon={KeyRound}
+              disabled={!keyInput.trim()}
+              onClick={async () => {
+                setError(null);
+                try {
+                  await api.faceitSetKey(keyInput);
+                  setKeyInput("");
+                  setHasKey(true);
+                } catch (e) {
+                  setError(errorMessage(e));
+                }
+              }}
+            >
+              {t("Save key")}
+            </Button>
+          </div>
+          <a className="inline-flex items-center gap-1.5 text-[12px] text-accent-text hover:underline" href="https://developers.faceit.com/" target="_blank" rel="noreferrer">
+            developers.faceit.com <ExternalLink className="size-3" />
+          </a>
+        </div>
+      )}
+      {hasKey && (
+        <>
+          <form
+            className="mt-4 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              search();
+            }}
+          >
+            <input
+              value={nick}
+              onChange={(e) => setNick(e.target.value)}
+              placeholder={t("FACEIT nickname")}
+              aria-label={t("FACEIT nickname")}
+              className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-s2 px-3 text-[13px] outline-none focus:border-accent"
+            />
+            <Button type="submit" variant="primary" icon={Search} loading={loading} disabled={!nick.trim()}>
+              {t("Show matches")}
+            </Button>
+          </form>
+          <button className="mt-1 self-start text-[11px] text-faint hover:text-fg" onClick={async () => (await api.faceitSetKey(""), setHasKey(false), setProfile(null))}>
+            {t("Remove API key")}
+          </button>
+        </>
+      )}
+      {error && <div className="mt-3"><ErrorBanner message={error} /></div>}
+      {profile && (
+        <div className="mt-4 flex min-h-0 flex-1 flex-col">
+          <div className="flex items-center gap-3 rounded-lg border border-line bg-s2 p-2.5">
+            {profile.avatar ? <img src={profile.avatar} alt="" className="size-9 rounded-md" referrerPolicy="no-referrer" /> : <span className="size-9 rounded-md bg-s1" />}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[14px] font-semibold">{profile.nickname}</p>
+              <p className="text-[12px] text-muted">
+                {profile.level ? `${t("Level")} ${profile.level}` : ""} {profile.elo ? `· ${profile.elo} ELO` : ""}
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" icon={RefreshCw} onClick={search}>{t("Refresh")}</Button>
+          </div>
+          <div className="mt-2 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+            {profile.matches.length === 0 && <p className="p-3 text-[12px] text-muted">{t("No recent CS2 matches.")}</p>}
+            {profile.matches.map((m) => (
+              <div key={m.match_id} className="flex items-center gap-3 rounded-lg border border-line bg-s2 p-2">
+                <MapTile map={m.map || "unknown"} className="h-10 w-16" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium">
+                    {m.map ? mapName(m.map) : "—"}{" "}
+                    <span className={clsx("tabular font-semibold", m.won === true ? "text-success" : m.won === false ? "text-danger" : "")}>{m.score}</span>
+                  </p>
+                  <p className="truncate text-[11px] text-muted">
+                    {m.team} vs {m.opponent} · {m.started_at ? formatDate(new Date(m.started_at * 1000).toISOString()) : ""}
+                  </p>
+                </div>
+                {busy?.id === m.match_id ? (
+                  <div className="w-32">
+                    <Progress value={busy.total ? busy.got / busy.total : 0} />
+                    <p className="tabular mt-1 text-[10px] text-muted">{busy.total ? `${formatBytes(busy.got)} / ${formatBytes(busy.total)}` : t("Preparing…")}</p>
+                  </div>
+                ) : (
+                  <Button size="sm" icon={Download} disabled={!m.demo_available || busy !== null} onClick={() => download(m.match_id)}>
+                    {m.demo_available ? t("Download & import") : t("No demo")}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function SteamCard() {
   const settings = useApp((s) => s.settings);
   const go = useApp((s) => s.go);
+  const loadMatches = useApp((s) => s.loadMatches);
+  const selectMatch = useApp((s) => s.selectMatch);
   const [env, setEnv] = useState<EnvironmentStatus | null>(null);
+  const [demos, setDemos] = useState<LocalDemo[] | null>(null);
+  const [importing, setImporting] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => api.localDemos().then(setDemos).catch((e) => setError(errorMessage(e)));
   useEffect(() => {
     api.environment().then(setEnv).catch(() => setEnv(null));
+    refresh();
   }, []);
 
   return (
+    <Card className="flex min-h-0 flex-col p-5">
+      <div className="flex items-center justify-between">
+        <h2 className="text-[17px] font-semibold">Steam / CS2</h2>
+        {settings?.steam_id ? <Tag tone="success">{t("Linked")}</Tag> : <Tag tone="neutral">{t("Not linked")}</Tag>}
+      </div>
+      <ul className="mt-4 space-y-2 text-[13px]">
+        {(
+          [
+            [t("Steam install"), env?.steam_path],
+            [t("CS2 install"), env?.cs2_path],
+            ["SteamID64", settings?.steam_id],
+          ] as const
+        ).map(([label, v]) => (
+          <li key={label} className="flex items-center gap-2">
+            {v ? <CheckCircle2 className="size-4 shrink-0 text-success" /> : <CircleDashed className="size-4 shrink-0 text-faint" />}
+            {label}: <span className="tabular truncate text-muted">{v ?? t("not set")}</span>
+          </li>
+        ))}
+      </ul>
+      {!settings?.steam_id && <Button className="mt-3 self-start" size="sm" onClick={() => go("settings")}>{t("Set SteamID")}</Button>}
+      <div className="mt-5 flex items-center justify-between">
+        <h3 className="text-[14px] font-semibold">{t("Your downloaded matchmaking demos")}</h3>
+        <Button size="sm" variant="ghost" icon={RefreshCw} onClick={refresh}>{t("Refresh")}</Button>
+      </div>
+      <p className="mt-1 text-[12px] text-muted">
+        {t("Valve does not offer matchmaking demos through a public API. In CS2 open Watch → Your Matches and press Download; the demo appears here for one-click import.")}
+      </p>
+      {error && <div className="mt-2"><ErrorBanner message={error} /></div>}
+      <div className="mt-2 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+        {!demos && <Spinner label={t("Loading…")} />}
+        {demos?.length === 0 && <p className="rounded-lg border border-line bg-s2 p-3 text-[12px] text-muted">{t("No downloaded demos found in the CS2 folder.")}</p>}
+        {demos?.map((d) => (
+          <div key={d.path} className="flex items-center gap-3 rounded-lg border border-line bg-s2 p-2">
+            <FileVideo className="size-5 shrink-0 text-muted" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-medium">{d.name}</p>
+              <p className="text-[11px] text-muted">
+                {formatBytes(d.size)} · {d.modified ? formatDate(d.modified) : ""}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              icon={Download}
+              loading={importing === d.path}
+              disabled={importing !== null}
+              onClick={async () => {
+                setImporting(d.path);
+                setError(null);
+                try {
+                  const [m] = await api.importDemos([d.path]);
+                  await loadMatches();
+                  if (m) selectMatch(m.id);
+                  go("home");
+                } catch (e) {
+                  setError(errorMessage(e));
+                } finally {
+                  setImporting(null);
+                }
+              }}
+            >
+              {t("Import")}
+            </Button>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function Integrations() {
+  return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageTitle title={t("Integrations")} subtitle={t("Accounts and local game detection.")} />
-      <div className="grid grid-cols-2 gap-4">
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[17px] font-semibold">{t("Steam")}</h2>
-            {settings?.steam_id ? <Tag tone="success">{t("Linked")}</Tag> : <Tag tone="neutral">{t("Not linked")}</Tag>}
-          </div>
-          <ul className="mt-4 space-y-2 text-[13px]">
-            <li className="flex items-center gap-2">
-              {env?.steam_path ? <CheckCircle2 className="size-4 text-success" /> : <CircleDashed className="size-4 text-faint" />}
-              Steam install: <span className="truncate text-muted">{env?.steam_path ?? "not found"}</span>
-            </li>
-            <li className="flex items-center gap-2">
-              {env?.cs2_path ? <CheckCircle2 className="size-4 text-success" /> : <CircleDashed className="size-4 text-faint" />}
-              CS2 install: <span className="truncate text-muted">{env?.cs2_path ?? "not found"}</span>
-            </li>
-            <li className="flex items-center gap-2">
-              {settings?.steam_id ? <CheckCircle2 className="size-4 text-success" /> : <CircleDashed className="size-4 text-faint" />}
-              SteamID64: <span className="tabular text-muted">{settings?.steam_id ?? "not set"}</span>
-            </li>
-          </ul>
-          <p className="mt-4 text-[12px] text-muted">
-            {t("Your SteamID is used to preselect you in every imported match. Sign-in with Steam (OpenID) is on the roadmap; no password is ever requested.")}
-          </p>
-          <Button className="mt-4" onClick={() => go("settings")}>{t("Set SteamID")}</Button>
-        </Card>
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[17px] font-semibold">{t("FACEIT")}</h2>
-            <Tag tone="neutral">{t("Roadmap")}</Tag>
-          </div>
-          <p className="mt-4 text-[13px] text-muted">
-            Match history and demo downloads require FACEIT's official Data / Downloads API access, which is granted per application. Until that access is approved, download
-            the demo from your FACEIT match room and import the .dem file — the clipping pipeline is identical.
-          </p>
-          <a className="mt-4 inline-flex items-center gap-1.5 text-[13px] text-accent-text hover:underline" href="https://docs.faceit.com/" target="_blank" rel="noreferrer">
-            {t("FACEIT developer docs")} <ExternalLink className="size-3.5" />
-          </a>
-        </Card>
+      <PageTitle title={t("Integrations")} subtitle={t("Pick a match and download its demo straight into ClipForge.")} />
+      <div className="grid min-h-0 flex-1 grid-cols-2 gap-4">
+        <FaceitCard />
+        <SteamCard />
       </div>
     </div>
   );

@@ -259,3 +259,31 @@ export interface Montage {
   height: number;
   fps: number;
 }
+
+export interface FaceitMatch {
+  match_id: string;
+  map: string;
+  started_at: number;
+  team: string;
+  opponent: string;
+  score: string;
+  won: boolean | null;
+  demo_available: boolean;
+}
+
+export interface FaceitProfile {
+  player_id: string;
+  nickname: string;
+  avatar: string;
+  elo: number | null;
+  level: number | null;
+  steam_id: string | null;
+  matches: FaceitMatch[];
+}
+
+export interface LocalDemo {
+  path: string;
+  name: string;
+  size: number;
+  modified: string;
+}
