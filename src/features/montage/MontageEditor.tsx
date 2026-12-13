@@ -35,7 +35,7 @@ import type { Clip, ExtMedia, Montage, MontageItem, TextLayer } from "../../lib/
 import { beatSync } from "./beatsync";
 import { Tracks } from "./Tracks";
 import { mapImage } from "../matches/MapTile";
-import { renderEsportsScenes, type MapResult } from "./esports";
+import { buildEsportsScenes, recordScene, type MapResult, type Scene } from "./esports";
 import { YoutubeSuggest } from "../ai/YoutubeSuggest";
 
 const TRANSITIONS = [
@@ -584,9 +584,15 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
     return ids;
   }, [items, byId]);
   const [boards, setBoards] = useState<string[]>([]);
+  const [scenes, setScenes] = useState<Scene[]>([]);
+  const [scenePrep, setScenePrep] = useState<string | null>(null);
+  const boardCanvas = useRef<HTMLCanvasElement>(null);
   const matchKey = matchOrder.join(",");
   useEffect(() => {
-    if (!m.scoreboard_on || !matchOrder.length) return setBoards([]);
+    if (!m.scoreboard_on || !matchOrder.length) {
+      setScenes([]);
+      return setBoards([]);
+    }
     let live = true;
     (async () => {
       const maps: MapResult[] = [];
@@ -601,8 +607,10 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
       // Highlight the player whose POV appears most in the montage.
       const names = items.map((it) => byId.get(it.clip_id)).filter((c) => c?.match_id && c.pov === "user").map((c) => c!.pov_name);
       const top = names.sort((a, b) => names.filter((n) => n === b).length - names.filter((n) => n === a).length)[0] ?? null;
-      const scenes = await renderEsportsScenes(maps, top, mapImage);
-      if (live) setBoards(scenes);
+      const built = await buildEsportsScenes(maps, top, mapImage);
+      if (!live) return;
+      setScenes(built);
+      setBoards(built.map((sc) => sc.frame(Infinity).toDataURL("image/png")));
     })();
     return () => {
       live = false;
@@ -613,6 +621,12 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
   const total = clipsTotal + (m.scoreboard_on ? boards.length * boardStep : 0);
   const boardIdx = m.scoreboard_on && boards.length && pos > clipsTotal - 0.3 ? Math.min(boards.length - 1, Math.floor(Math.max(0, pos - clipsTotal) / boardStep)) : -1;
 
+  useEffect(() => {
+    const c = boardCanvas.current;
+    if (boardIdx < 0 || !c || !scenes[boardIdx]) return;
+    const local = Math.max(0, pos - clipsTotal - boardIdx * boardStep);
+    c.getContext("2d")!.drawImage(scenes[boardIdx].frame(local), 0, 0);
+  }, [boardIdx, pos, scenes, clipsTotal, boardStep]);
   const starts = useMemo(() => startsOf(items), [items]);
   const cur = items.length ? itemAt(items, starts, Math.min(pos, total)) : -1;
   const overlay = items.length ? overlayAt(m, items, starts, pos, total) : { color: "#000", a: 0 };
@@ -822,13 +836,29 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
     setDone(null);
     setExporting(0);
     try {
-      const scoreboards = m.scoreboard_on ? await Promise.all(boards.map((b) => api.saveScoreboard(b))) : [];
+      // End scenes are recorded (with their entrance animation) one after another.
+      const scoreboards: string[] = [];
+      if (m.scoreboard_on) {
+        for (let i = 0; i < scenes.length; i++) {
+          setScenePrep(t("Recording end scene {i}/{n}…", { i: i + 1, n: scenes.length }));
+          const blob = await recordScene(scenes[i], m.scoreboard_s);
+          const url = await new Promise<string>((res, rej) => {
+            const r = new FileReader();
+            r.onload = () => res(String(r.result));
+            r.onerror = () => rej(r.error);
+            r.readAsDataURL(blob);
+          });
+          scoreboards.push(await api.saveScoreboard(url));
+        }
+        setScenePrep(null);
+      }
       const clip = await api.renderMontage({ ...m, items, scoreboards });
       addClip(clip);
       setDone(clip);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
+      setScenePrep(null);
       setExporting(null);
     }
   }
@@ -892,7 +922,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
             <img src={convertFileSrc(byId.get(items[cur].clip_id)!.path)} alt="" className="absolute inset-0 size-full bg-black object-contain" />
           )}
           {musicUrl && <audio ref={audio} src={musicUrl} preload="auto" onLoadedMetadata={(e) => setMusicDur(e.currentTarget.duration || null)} />}
-          {boardIdx >= 0 && <img src={boards[boardIdx]} alt={t("Final scoreboard")} className="absolute inset-0 size-full object-contain" />}
+          {boardIdx >= 0 && <canvas ref={boardCanvas} width={1920} height={1080} aria-label={t("Final scoreboard")} className="absolute inset-0 size-full object-contain" />}
           <div className="pointer-events-none absolute inset-0" style={{ background: overlay.color, opacity: overlay.a }} />
           {items.length > 0 &&
             (m.texts ?? []).map((l) => {
@@ -1354,6 +1384,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
           </Section>
         </div>
         <div className="space-y-2 border-t border-line p-4">
+          {scenePrep && <p className="text-[12px] text-muted">{scenePrep}</p>}
           {error && <ErrorBanner message={error} />}
           {done && (
             <div className="space-y-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-[12px]">

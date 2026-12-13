@@ -277,7 +277,10 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         a.extend(["-i".into(), i.path.display().to_string()]);
     }
     for b in &m.scoreboards {
-        a.extend(["-loop".into(), "1".into(), "-framerate".into(), m.fps.to_string(), "-t".into(), format!("{:.3}", m.scoreboard_s), "-i".into(), b.clone()]);
+        if !b.to_ascii_lowercase().ends_with(".webm") {
+            a.extend(["-loop".into(), "1".into(), "-framerate".into(), m.fps.to_string(), "-t".into(), format!("{:.3}", m.scoreboard_s)]);
+        }
+        a.extend(["-i".into(), b.clone()]);
     }
     if let Some(mu) = music {
         a.extend(["-ss".into(), format!("{:.3}", m.music_start_s.max(0.0))]);
@@ -372,7 +375,8 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         let bi = inputs.len() + j;
         let d = BOARD_FADE_S;
         g.push(format!(
-            "[{bi}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,trim=duration={:.3},setpts=PTS-STARTPTS,settb=AVTB[bv{j}]",
+            "[{bi}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={:.3},trim=duration={:.3},setpts=PTS-STARTPTS,settb=AVTB[bv{j}]",
+            m.scoreboard_s,
             m.scoreboard_s
         ));
         g.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp:channel_layouts=stereo[ba{j}]", m.scoreboard_s));
@@ -646,7 +650,7 @@ mod render_check {
         m.fade_out_s = 2.0;
         m.music_fade_in_s = 2.0;
         m.music_fade_out_s = 3.0;
-        m.scoreboards = vec![d.join("s.png").display().to_string()];
+        m.scoreboards = vec![d.join("s.webm").display().to_string()];
         m.scoreboard_s = 4.0;
         m.music_offset_s = 1.5;
         m.texts = vec![TextLayer { text: "XANTARES - Mirage".into(), start_s: 0.5, dur_s: 3.0, x: 0.5, y: 0.8, size: 0.07, color: "#ffd400".into() }];

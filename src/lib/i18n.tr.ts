@@ -513,4 +513,5 @@ export const tr: Record<string, string> = {
   "When an update is found at launch it is downloaded and installed right away": "Açılışta güncelleme bulunursa hemen indirilip kurulur",
   "Current version {v}": "Mevcut sürüm {v}",
   "Update now": "Şimdi güncelle",
+  "Recording end scene {i}/{n}…": "Bitiş sahnesi kaydediliyor {i}/{n}…",
 };

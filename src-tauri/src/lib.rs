@@ -444,14 +444,22 @@ async fn music_beats(state: State<'_, AppState>, path: String) -> Cmd<Vec<(f64, 
 #[tauri::command]
 fn save_scoreboard(state: State<AppState>, data_url: String) -> Cmd<String> {
     use base64::Engine;
-    let b64 = data_url.strip_prefix("data:image/png;base64,").ok_or_else(|| AppError::user("Scoreboard must be a PNG."))?;
+    // PNG stills or WebM clips (animated end scenes recorded in the UI).
+    let (b64, ext) = if let Some(b) = data_url.strip_prefix("data:image/png;base64,") {
+        (b, "png")
+    } else if let Some(i) = data_url.find(";base64,").filter(|_| data_url.starts_with("data:video/webm")) {
+        (&data_url[i + 8..], "webm")
+    } else {
+        return Err(AppError::user("End scene must be a PNG or WebM."));
+    };
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| AppError::user(e.to_string()))?;
-    if bytes.len() > 20 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG") {
-        return Err(AppError::user("Scoreboard image is invalid."));
+    let magic_ok = if ext == "png" { bytes.starts_with(b"\x89PNG") } else { bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) };
+    if bytes.len() > 80 * 1024 * 1024 || !magic_ok {
+        return Err(AppError::user("End scene file is invalid."));
     }
     let dir = state.temp_dir.join("scoreboards");
     std::fs::create_dir_all(&dir)?;
-    let out = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
+    let out = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
     std::fs::write(&out, bytes)?;
     Ok(out.display().to_string())
 }
