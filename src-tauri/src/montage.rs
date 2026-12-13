@@ -1,0 +1,434 @@
+//! Montage / frag-movie renderer.
+//!
+//! A montage is an ordered list of library clips, each with in/out points, speed and the
+//! transition into it, plus an optional music track, colour look, fades and a title card.
+//! Everything is rendered in one FFmpeg `filter_complex` pass (xfade/acrossfade chain), so the
+//! graph builder below is a pure function and unit-tested.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const TRANSITIONS: &[&str] = &[
+    "cut", "fade", "fadeblack", "fadewhite", "dissolve", "wipeleft", "wiperight", "slideleft", "slideright", "circleopen", "circleclose", "radial", "zoomin", "pixelize", "hblur", "smoothleft",
+];
+pub const LOOKS: &[&str] = &["none", "vivid", "cinematic", "teal_orange", "warm", "cold", "bw", "contrast"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MontageItem {
+    pub clip_id: String,
+    pub in_s: f64,
+    pub out_s: f64,
+    /// 0.25 … 2.0; < 1 is slow motion.
+    pub speed: f64,
+    /// Transition from the previous item into this one (ignored for the first item).
+    pub transition: String,
+    pub transition_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Montage {
+    pub title: String,
+    pub items: Vec<MontageItem>,
+    pub music: Option<String>,
+    pub music_start_s: f64,
+    /// End of the music range (e.g. 2:31–4:54 of a 5 min song); `None` = until the song ends.
+    #[serde(default)]
+    pub music_end_s: Option<f64>,
+    #[serde(default)]
+    pub music_fade_in_s: f64,
+    #[serde(default = "default_music_fade_out")]
+    pub music_fade_out_s: f64,
+    /// Manual grade on top of the look: temperature −100 (cold) … 100 (warm),
+    /// saturation/contrast 0…2 (1 = unchanged), brightness −0.3…0.3.
+    #[serde(default)]
+    pub temperature: f64,
+    #[serde(default = "one")]
+    pub saturation: f64,
+    #[serde(default = "one")]
+    pub contrast: f64,
+    #[serde(default)]
+    pub brightness: f64,
+    /// 0 … 2 (1 = original level).
+    pub music_volume: f64,
+    pub game_volume: f64,
+    pub look: String,
+    pub letterbox: bool,
+    pub fade_in_s: f64,
+    pub fade_out_s: f64,
+    /// Title card text drawn over the first seconds; empty = none.
+    pub intro_text: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn default_music_fade_out() -> f64 {
+    2.0
+}
+
+/// Resolved input: the clip file plus whether it carries audio.
+pub struct Input {
+    pub path: PathBuf,
+    pub has_audio: bool,
+}
+
+pub fn validate(m: &Montage) -> Result<(), String> {
+    if m.items.is_empty() {
+        return Err("Add at least one clip to the montage.".into());
+    }
+    if m.items.len() > 200 {
+        return Err("A montage can hold at most 200 clips.".into());
+    }
+    if !(144..=3840).contains(&m.width) || !(144..=3840).contains(&m.height) || ![24, 30, 60, 120, 144, 165, 240].contains(&m.fps) {
+        return Err("Unsupported resolution or frame rate.".into());
+    }
+    for (i, it) in m.items.iter().enumerate() {
+        if !(0.25..=2.0).contains(&it.speed) {
+            return Err(format!("Clip {}: speed must be between 0.25× and 2×.", i + 1));
+        }
+        if it.out_s - it.in_s < 0.5 {
+            return Err(format!("Clip {}: keep at least 0.5 s.", i + 1));
+        }
+        if !TRANSITIONS.contains(&it.transition.as_str()) {
+            return Err(format!("Clip {}: unknown transition.", i + 1));
+        }
+    }
+    if !LOOKS.contains(&m.look.as_str()) {
+        return Err("Unknown colour look.".into());
+    }
+    if let Some(end) = m.music_end_s {
+        if end <= m.music_start_s + 1.0 {
+            return Err("The music range must be at least 1 second long.".into());
+        }
+    }
+    if !(-100.0..=100.0).contains(&m.temperature) || !(0.0..=2.0).contains(&m.saturation) || !(0.0..=2.0).contains(&m.contrast) || !(-0.3..=0.3).contains(&m.brightness) {
+        return Err("Colour adjustments are out of range.".into());
+    }
+    if !(0.0..=2.0).contains(&m.music_volume) || !(0.0..=2.0).contains(&m.game_volume) {
+        return Err("Volumes must be between 0 and 200 %.".into());
+    }
+    Ok(())
+}
+
+fn atempo(speed: f64) -> String {
+    // atempo accepts 0.5–2.0 per instance; chain for slower speeds.
+    let mut s = speed;
+    let mut parts = vec![];
+    while s < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        s /= 0.5;
+    }
+    parts.push(format!("atempo={s:.4}"));
+    parts.join(",")
+}
+
+fn look_filter(look: &str) -> Option<&'static str> {
+    Some(match look {
+        "vivid" => "eq=saturation=1.35:contrast=1.08",
+        "cinematic" => "eq=contrast=1.12:saturation=0.85:gamma=0.97,colorbalance=rs=0.04:bs=-0.04:rh=0.03:bh=-0.05",
+        "teal_orange" => "colorbalance=rs=-0.08:gs=-0.02:bs=0.12:rh=0.12:gh=0.03:bh=-0.10,eq=saturation=1.15:contrast=1.06",
+        "warm" => "colorbalance=rs=0.08:rm=0.05:bs=-0.06,eq=saturation=1.1",
+        "cold" => "colorbalance=bs=0.10:bm=0.05:rs=-0.05,eq=saturation=0.95",
+        "bw" => "hue=s=0,eq=contrast=1.15",
+        "contrast" => "eq=contrast=1.25:saturation=1.1:brightness=-0.02",
+        _ => return None,
+    })
+}
+
+/// Escapes text for FFmpeg's drawtext (inside a single-quoted filter argument).
+fn drawtext_escape(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .map(|c| match c {
+            '\'' => "\u{2019}".to_string(),
+            ':' => "\\:".to_string(),
+            '\\' => "\\\\".to_string(),
+            '%' => "\\%".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// Output length of each item and of the whole montage after transitions overlap.
+pub fn timeline(m: &Montage) -> (Vec<f64>, f64) {
+    let lens: Vec<f64> = m.items.iter().map(|i| (i.out_s - i.in_s) / i.speed).collect();
+    let mut total = 0.0;
+    for (i, l) in lens.iter().enumerate() {
+        total += l;
+        if i > 0 {
+            total -= overlap(&m.items[i], lens[i - 1].min(*l));
+        }
+    }
+    (lens, total)
+}
+
+fn overlap(it: &MontageItem, max: f64) -> f64 {
+    if it.transition == "cut" {
+        0.0
+    } else {
+        it.transition_s.clamp(0.1, 2.0).min(max / 2.0)
+    }
+}
+
+/// Builds the FFmpeg argument list (everything after the binary).
+pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Option<&Path>, out: &Path) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into(), "-progress".into(), "pipe:1".into(), "-nostats".into()];
+    for i in inputs {
+        a.extend(["-i".into(), i.path.display().to_string()]);
+    }
+    if let Some(mu) = music {
+        a.extend(["-ss".into(), format!("{:.3}", m.music_start_s.max(0.0))]);
+        if let Some(end) = m.music_end_s {
+            a.extend(["-to".into(), format!("{:.3}", end)]);
+        }
+        a.extend(["-i".into(), mu.display().to_string()]);
+    }
+    let (lens, total) = timeline(m);
+    let (w, h, fps) = (m.width, m.height, m.fps);
+    let mut g: Vec<String> = vec![];
+    for (i, it) in m.items.iter().enumerate() {
+        g.push(format!(
+            "[{i}:v]trim=start={:.3}:end={:.3},setpts=(PTS-STARTPTS)/{:.4},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}]",
+            it.in_s, it.out_s, it.speed
+        ));
+        if inputs[i].has_audio {
+            g.push(format!(
+                "[{i}:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS,{},aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]",
+                it.in_s,
+                it.out_s,
+                atempo(it.speed)
+            ));
+        } else {
+            g.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]", lens[i]));
+        }
+    }
+    // Chain transitions.
+    let (mut vlab, mut alab) = ("v0".to_string(), "a0".to_string());
+    let mut acc = lens[0];
+    for i in 1..m.items.len() {
+        let it = &m.items[i];
+        let d = overlap(it, lens[i - 1].min(lens[i]));
+        let (nv, na) = (format!("vx{i}"), format!("ax{i}"));
+        if d == 0.0 {
+            g.push(format!("[{vlab}][v{i}]concat=n=2:v=1:a=0[{nv}]"));
+            g.push(format!("[{alab}][a{i}]concat=n=2:v=0:a=1[{na}]"));
+        } else {
+            g.push(format!("[{vlab}][v{i}]xfade=transition={}:duration={d:.3}:offset={:.3}[{nv}]", it.transition, acc - d));
+            g.push(format!("[{alab}][a{i}]acrossfade=d={d:.3}:c1=tri:c2=tri[{na}]"));
+        }
+        acc += lens[i] - d;
+        vlab = nv;
+        alab = na;
+    }
+    // Look, letterbox, title card, fades.
+    let mut vf: Vec<String> = vec![];
+    if let Some(l) = look_filter(&m.look) {
+        vf.push(l.to_string());
+    }
+    if m.temperature.abs() >= 1.0 {
+        // Lower Kelvin renders warmer; ±100 maps to 3500 K … 9500 K around neutral 6500 K.
+        vf.push(format!("colortemperature=temperature={:.0}", 6500.0 - m.temperature * 30.0));
+    }
+    if (m.saturation - 1.0).abs() > 0.005 || (m.contrast - 1.0).abs() > 0.005 || m.brightness.abs() > 0.005 {
+        vf.push(format!("eq=saturation={:.3}:contrast={:.3}:brightness={:.3}", m.saturation, m.contrast, m.brightness));
+    }
+    if m.letterbox {
+        let bar = (h as f64 * 0.11).round() as u32;
+        vf.push(format!("drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill"));
+    }
+    if !m.intro_text.trim().is_empty() {
+        let font = font.map(|f| format!("fontfile='{}':", f.display().to_string().replace('\\', "/").replace(':', "\\:"))).unwrap_or_default();
+        vf.push(format!(
+            "drawtext={font}text='{}':fontsize={}:fontcolor=white:borderw=3:bordercolor=black@0.6:x=(w-text_w)/2:y=(h-text_h)/2:alpha='if(lt(t,0.4),t/0.4,if(lt(t,2.6),1,max(0,(3.2-t)/0.6)))':enable='lt(t,3.2)'",
+            drawtext_escape(m.intro_text.trim()),
+            (h / 12).max(24)
+        ));
+    }
+    let fi = m.fade_in_s.clamp(0.0, 5.0).min(total / 3.0);
+    let fo = m.fade_out_s.clamp(0.0, 5.0).min(total / 3.0);
+    if fi > 0.0 {
+        vf.push(format!("fade=t=in:st=0:d={fi:.3}"));
+    }
+    if fo > 0.0 {
+        vf.push(format!("fade=t=out:st={:.3}:d={fo:.3}", total - fo));
+    }
+    g.push(format!("[{vlab}]{}[vout]", if vf.is_empty() { "null".to_string() } else { vf.join(",") }));
+
+    let mut af = vec![format!("volume={:.3}", m.game_volume)];
+    if fi > 0.0 {
+        af.push(format!("afade=t=in:st=0:d={fi:.3}"));
+    }
+    if fo > 0.0 {
+        af.push(format!("afade=t=out:st={:.3}:d={fo:.3}", total - fo));
+    }
+    if music.is_some() {
+        let mi = inputs.len();
+        g.push(format!("[{alab}]{}[game]", af.join(",")));
+        // The chosen range may be shorter than the montage; then the music simply ends (faded).
+        let music_len = m.music_end_s.map(|e| (e - m.music_start_s).max(0.0)).unwrap_or(f64::MAX).min(total);
+        let mut mf = vec![
+            format!("atrim=duration={music_len:.3}"),
+            "asetpts=PTS-STARTPTS".into(),
+            "aresample=48000".into(),
+            "aformat=sample_fmts=fltp:channel_layouts=stereo".into(),
+            format!("volume={:.3}", m.music_volume),
+        ];
+        let mfi = m.music_fade_in_s.clamp(0.0, 10.0).min(music_len / 2.0);
+        let mfo = m.music_fade_out_s.clamp(0.0, 10.0).min(music_len / 2.0);
+        if mfi > 0.0 {
+            mf.push(format!("afade=t=in:st=0:d={mfi:.3}"));
+        }
+        if mfo > 0.0 {
+            mf.push(format!("afade=t=out:st={:.3}:d={mfo:.3}", music_len - mfo));
+        }
+        g.push(format!("[{mi}:a]{}[mus]", mf.join(",")));
+        g.push("[game][mus]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]".into());
+    } else {
+        g.push(format!("[{alab}]{}[aout]", af.join(",")));
+    }
+
+    a.extend(["-filter_complex".into(), g.join(";")]);
+    a.extend(
+        ["-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]
+            .map(String::from),
+    );
+    a.extend(["-t".into(), format!("{total:.3}")]);
+    a.push(out.display().to_string());
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(tr: &str, speed: f64) -> MontageItem {
+        MontageItem { clip_id: "c".into(), in_s: 1.0, out_s: 7.0, speed, transition: tr.into(), transition_s: 0.5 }
+    }
+
+    fn montage(items: Vec<MontageItem>) -> Montage {
+        Montage {
+            title: "t".into(),
+            items,
+            music: None,
+            music_start_s: 0.0,
+            music_end_s: None,
+            music_fade_in_s: 1.0,
+            music_fade_out_s: 2.0,
+            temperature: 40.0,
+            saturation: 1.2,
+            contrast: 1.0,
+            brightness: 0.0,
+            music_volume: 0.8,
+            game_volume: 1.0,
+            look: "cinematic".into(),
+            letterbox: true,
+            fade_in_s: 0.5,
+            fade_out_s: 1.0,
+            intro_text: "ACE: it's 100%".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+        }
+    }
+
+    #[test]
+    fn timeline_accounts_for_speed_and_transitions() {
+        let m = montage(vec![item("cut", 1.0), item("fade", 0.5), item("cut", 2.0)]);
+        let (lens, total) = timeline(&m);
+        assert_eq!(lens, vec![6.0, 12.0, 3.0]);
+        assert!((total - (6.0 + 12.0 - 0.5 + 3.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn graph_chains_xfade_music_and_escapes_text() {
+        let m = montage(vec![item("cut", 1.0), item("wipeleft", 0.5)]);
+        let inputs = [Input { path: "a.mp4".into(), has_audio: true }, Input { path: "b.mp4".into(), has_audio: false }];
+        let a = ffmpeg_args(&m, &inputs, Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
+        let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(g.contains("xfade=transition=wipeleft:duration=0.500:offset=5.500"));
+        assert!(g.contains("setpts=(PTS-STARTPTS)/0.5000"), "slow motion on video");
+        assert!(g.contains("anullsrc"), "silent input gets generated audio");
+        assert!(g.contains("[2:a]"), "music is the input after the clips");
+        assert!(g.contains("it\u{2019}s 100\\%"));
+        assert_eq!(atempo(0.25), "atempo=0.5,atempo=0.5000");
+        assert!(g.contains("colortemperature=temperature=5300"));
+        assert!(g.contains("eq=saturation=1.200"));
+        assert!(g.contains("afade=t=in:st=0:d=1.000"), "music fades in");
+    }
+
+    #[test]
+    fn music_range_is_cut_and_faded() {
+        let mut m = montage(vec![item("cut", 1.0)]);
+        m.music_start_s = 151.0;
+        m.music_end_s = Some(154.0);
+        let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true }], Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
+        assert!(a.windows(4).any(|w| w == ["-ss", "151.000", "-to", "154.000"]));
+        let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(g.contains("atrim=duration=3.000"), "3 s of music for a 6 s montage");
+        assert!(g.contains("afade=t=out:st=1.500:d=1.500"));
+    }
+
+    #[test]
+    fn validation_rejects_bad_input() {
+        assert!(validate(&montage(vec![])).is_err());
+        assert!(validate(&montage(vec![item("cut", 4.0)])).is_err());
+        assert!(validate(&montage(vec![item("explode", 1.0)])).is_err());
+        assert!(validate(&montage(vec![item("fade", 1.0)])).is_ok());
+    }
+}
+
+static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn cancel() {
+    CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Runs FFmpeg, reporting progress 0…1 from `-progress` output. Removes partial output on failure.
+pub fn render(ffmpeg: &Path, args: &[String], total_s: f64, out: &Path, on_progress: &dyn Fn(f64)) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut c = Command::new(ffmpeg);
+    c.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let mut child = c.spawn().map_err(|e| format!("could not start FFmpeg: {e}"))?;
+    let stderr = child.stderr.take();
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut e) = stderr {
+            let _ = std::io::Read::read_to_string(&mut e, &mut s);
+        }
+        s
+    });
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = child.kill();
+                break;
+            }
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+                on_progress((us / 1e6 / total_s.max(0.1)).clamp(0.0, 0.99));
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err_thread.join().unwrap_or_default();
+    if CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = std::fs::remove_file(out);
+        return Err("Export cancelled.".into());
+    }
+    if !status.success() || !out.is_file() {
+        let _ = std::fs::remove_file(out);
+        return Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("FFmpeg failed").to_string());
+    }
+    on_progress(1.0);
+    Ok(())
+}

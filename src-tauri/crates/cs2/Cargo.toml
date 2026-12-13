@@ -1,0 +1,10 @@
+[package]
+name = "clipforge-cs2"
+version = "0.1.0"
+edition = "2021"
+description = "CS2 offline demo playback + HLAE capture driver."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }

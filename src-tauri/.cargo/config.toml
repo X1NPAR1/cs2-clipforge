@@ -1,0 +1,5 @@
+[env]
+PROTOC = { value = "../tools/protoc/bin/protoc.exe", relative = true, force = false }
+
+[alias]
+t = "test --workspace --exclude parser --exclude csgoproto"

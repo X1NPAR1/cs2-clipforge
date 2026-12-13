@@ -1,0 +1,169 @@
+use clipforge_domain::PlanSettings;
+use serde::{Deserialize, Serialize};
+
+use crate::db::Db;
+use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    H264,
+    H265,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Encoder {
+    Auto,
+    Nvenc,
+    Amf,
+    Qsv,
+    Software,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RenderSettings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub codec: Codec,
+    pub encoder: Encoder,
+    pub crf: u32,
+    pub audio: bool,
+    pub show_hud: bool,
+    #[serde(default = "default_killfeed")]
+    pub killfeed: clipforge_cs2::Killfeed,
+    /// Kill feed lists only the highlighted player's kills.
+    #[serde(default = "yes")]
+    pub killfeed_player_only: bool,
+    pub crosshair_code: Option<String>,
+    pub output_dir: String,
+    pub filename_template: String,
+}
+
+fn default_language() -> String {
+    "en".into()
+}
+fn default_killfeed() -> clipforge_cs2::Killfeed {
+    clipforge_cs2::Killfeed::Persistent
+}
+fn yes() -> bool {
+    true
+}
+
+pub const FPS: [u32; 6] = [30, 60, 120, 144, 165, 240];
+
+impl RenderSettings {
+    /// CS2 renders at no less than 1280×720 (tiny windows break its UI scaling); smaller
+    /// outputs are captured at 720p-class size and downscaled when encoding.
+    pub fn capture_size(&self) -> (u32, u32) {
+        if self.width >= 1280 {
+            return (self.width, self.height);
+        }
+        let h = (1280 * self.height / self.width.max(1)) & !1;
+        (1280, h.max(720))
+    }
+
+    pub fn validate(&self) -> AppResult<()> {
+        if !(256..=3840).contains(&self.width) || !(144..=2160).contains(&self.height) {
+            return Err(AppError::user("Resolution must be between 144p and 4K (3840×2160)."));
+        }
+        if !FPS.contains(&self.fps) {
+            return Err(AppError::user("FPS must be 30, 60, 120, 144, 165 or 240."));
+        }
+        if !(12..=35).contains(&self.crf) {
+            return Err(AppError::user("Quality (CRF) must be between 12 and 35."));
+        }
+        if let Some(code) = &self.crosshair_code {
+            if !crate::crosshair::is_share_code(code) {
+                return Err(AppError::user("Crosshair code must look like CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx."));
+            }
+        }
+        if self.output_dir.trim().is_empty() {
+            return Err(AppError::user("Choose an output folder."));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppSettings {
+    pub theme: String,
+    /// UI language: "en" or "tr". Missing in older settings → English.
+    #[serde(default = "default_language")]
+    pub language: String,
+    pub steam_id: Option<String>,
+    pub plan: PlanSettings,
+    pub render: RenderSettings,
+    pub check_updates: bool,
+}
+
+impl AppSettings {
+    pub fn defaults(videos_dir: &str) -> Self {
+        Self {
+            theme: "dark".into(),
+            language: default_language(),
+            steam_id: None,
+            plan: PlanSettings::default(),
+            render: RenderSettings {
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                codec: Codec::H264,
+                encoder: Encoder::Auto,
+                crf: 18,
+                audio: true,
+                show_hud: true,
+                killfeed: default_killfeed(),
+                killfeed_player_only: true,
+                crosshair_code: None,
+                output_dir: format!("{videos_dir}\\CS2 ClipForge"),
+                filename_template: "{date}_{map}_R{round}_{category}_{pov}_{player}".into(),
+            },
+            check_updates: true,
+        }
+    }
+
+    pub fn load(db: &Db, videos_dir: &str) -> AppResult<Self> {
+        match db.get_json("SELECT json FROM settings WHERE id = ?1", "1")? {
+            // Unknown/older shapes fall back to defaults instead of failing startup.
+            Some(j) => Ok(serde_json::from_str(&j).unwrap_or_else(|_| Self::defaults(videos_dir))),
+            None => Ok(Self::defaults(videos_dir)),
+        }
+    }
+
+    pub fn save(&self, db: &Db) -> AppResult<()> {
+        if self.theme != "dark" && self.theme != "light" {
+            return Err(AppError::user("Unknown theme"));
+        }
+        if self.language != "en" && self.language != "tr" {
+            return Err(AppError::user("Unknown language"));
+        }
+        if let Some(id) = &self.steam_id {
+            if id.len() != 17 || !id.starts_with("7656119") || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(AppError::user("SteamID64 must be 17 digits starting with 7656119."));
+            }
+        }
+        db.conn().execute("INSERT INTO settings (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json", [serde_json::to_string(self)?])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_validation() {
+        let db = Db::memory().unwrap();
+        let mut s = AppSettings::defaults("C:\\Videos");
+        assert_eq!(AppSettings::load(&db, "C:\\Videos").unwrap(), s);
+        s.theme = "light".into();
+        s.steam_id = Some("76561198053126645".into());
+        s.save(&db).unwrap();
+        assert_eq!(AppSettings::load(&db, "x").unwrap(), s);
+        s.steam_id = Some("123".into());
+        assert!(s.save(&db).is_err());
+        assert!(AppSettings::defaults("x").render.validate().is_ok());
+    }
+}

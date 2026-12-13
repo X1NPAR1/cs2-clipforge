@@ -1,0 +1,15 @@
+[package]
+name = "clipforge-demo"
+version = "0.1.0"
+edition = "2021"
+description = "CS2 demo parsing adapter (demoparser2) producing the normalized domain model."
+
+[dependencies]
+clipforge-domain = { path = "../domain" }
+parser = { path = "../../vendor/demoparser/parser" }
+ahash = "0.8"
+memmap2 = "0.9"
+thiserror = "2"
+sha2 = "0.10"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }

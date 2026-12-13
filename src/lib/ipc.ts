@@ -1,0 +1,64 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppSettings,
+  Clip,
+  ClipPlan,
+  EnvironmentStatus,
+  Job,
+  MatchDetail,
+  MatchSummary,
+  Montage,
+  PlanSettings,
+  PlayerStats,
+  RenderSettings,
+  SteamId,
+} from "./types";
+
+/** Typed wrappers around Tauri commands. The UI never calls `invoke` directly. */
+export const api = {
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
+  environment: () => invoke<EnvironmentStatus>("environment_status"),
+
+  importDemos: (paths: string[]) => invoke<MatchSummary[]>("import_demos", { paths }),
+  listMatches: () => invoke<MatchSummary[]>("list_matches"),
+  getMatch: (id: string) => invoke<MatchDetail>("get_match", { id }),
+  removeMatch: (id: string) => invoke<void>("remove_match", { id }),
+
+  planClips: (matchId: string, player: SteamId, plan: PlanSettings) =>
+    invoke<ClipPlan>("plan_clips_cmd", { matchId, player, plan }),
+  startJob: (matchId: string, player: SteamId, plan: PlanSettings, render: RenderSettings) =>
+    invoke<Job>("start_job", { matchId, player, plan, render }),
+  listJobs: () => invoke<Job[]>("list_jobs"),
+  cancelJob: (id: string) => invoke<void>("cancel_job", { id }),
+  retryJob: (id: string) => invoke<Job>("retry_job", { id }),
+  removeJob: (id: string) => invoke<void>("remove_job", { id }),
+
+  listClips: () => invoke<Clip[]>("list_clips"),
+  renameClip: (id: string, name: string) => invoke<Clip>("rename_clip", { id, name }),
+  deleteClips: (ids: string[]) => invoke<void>("delete_clips", { ids }),
+  trimClip: (id: string, startS: number, endS: number) => invoke<Clip>("trim_clip", { id, startS, endS }),
+  revealClip: (id: string) => invoke<void>("reveal_clip", { id }),
+  installTools: () => invoke<void>("install_tools"),
+  renderMontage: (montage: Montage) => invoke<Clip>("render_montage", { montage }),
+  cancelMontage: () => invoke<void>("cancel_montage"),
+  matchStats: (id: string) => invoke<PlayerStats[]>("match_stats", { id }),
+  openSteamProfile: (steamid: SteamId) => invoke<void>("open_steam_profile", { steamid }),
+  steamAvatars: (ids: SteamId[]) => invoke<[SteamId, string | null][]>("steam_avatars", { ids }),
+};
+
+export function onJobUpdate(cb: (job: Job) => void): Promise<UnlistenFn> {
+  return listen<Job>("job-update", (e) => cb(e.payload));
+}
+
+export function onClipCreated(cb: (clip: Clip) => void): Promise<UnlistenFn> {
+  return listen<Clip>("clip-created", (e) => cb(e.payload));
+}
+
+/** Normalises any rejected invoke into a user-facing message. */
+export function errorMessage(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return "Unexpected error";
+}

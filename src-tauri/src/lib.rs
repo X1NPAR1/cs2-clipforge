@@ -1,0 +1,395 @@
+mod avatars;
+mod clips;
+mod crosshair;
+mod db;
+mod env;
+mod error;
+mod jobs;
+mod library;
+mod mapimg;
+mod media;
+mod montage;
+mod settings;
+mod tools;
+
+use clipforge_domain::{plan_clips, ClipPlan, PlanSettings};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use error::{AppError, AppResult};
+use settings::{AppSettings, RenderSettings};
+
+pub struct ResolvedTools {
+    pub cs2: clipforge_cs2::Tools,
+    pub ffmpeg: PathBuf,
+}
+
+pub struct AppState {
+    pub db: db::Db,
+    pub queue: jobs::Queue,
+    pub app_data: PathBuf,
+    pub temp_dir: PathBuf,
+    pub resources: Option<PathBuf>,
+    pub videos_dir: String,
+    pub settings_cache: Mutex<Option<AppSettings>>,
+}
+
+impl AppState {
+    fn roots(&self) -> Vec<PathBuf> {
+        env::tool_roots(&self.app_data, self.resources.as_deref())
+    }
+
+    pub fn tools(&self) -> AppResult<ResolvedTools> {
+        let roots = self.roots();
+        let ffmpeg = env::find_ffmpeg(&roots).ok_or_else(|| AppError::user("FFmpeg is not installed. Open Settings → CS2 & tools and click Install tools."))?;
+        let hlae = env::find_hlae(&roots).ok_or_else(|| AppError::user("HLAE is not installed. Open Settings → CS2 & tools and click Install tools."))?;
+        let cs2_exe = env::cs2_exe().ok_or_else(|| AppError::user("Counter-Strike 2 was not found. Install it through Steam."))?;
+        Ok(ResolvedTools { cs2: clipforge_cs2::Tools { hlae, ffmpeg: ffmpeg.clone(), cs2_exe, steam_dir: env::steam_path() }, ffmpeg })
+    }
+
+    fn settings(&self) -> AppResult<AppSettings> {
+        if let Some(s) = self.settings_cache.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Ok(s);
+        }
+        let s = AppSettings::load(&self.db, &self.videos_dir)?;
+        *self.settings_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(s.clone());
+        Ok(s)
+    }
+}
+
+type Cmd<T> = Result<T, AppError>;
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Cmd<AppSettings> {
+    state.settings()
+}
+
+#[tauri::command]
+fn save_settings(state: State<AppState>, settings: AppSettings) -> Cmd<()> {
+    settings.save(&state.db)?;
+    *state.settings_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(settings);
+    Ok(())
+}
+
+/// Cached Steam avatars for the given players: `[steamid, local path | null]`.
+#[tauri::command]
+async fn steam_avatars(state: State<'_, AppState>, ids: Vec<String>) -> Cmd<Vec<(String, Option<String>)>> {
+    let cache = state.app_data.join("cache/avatars");
+    let ids: Vec<u64> = ids.iter().filter_map(|s| s.parse().ok()).filter(|&n: &u64| n > 76_561_197_960_265_728).take(20).collect();
+    let r = tauri::async_runtime::spawn_blocking(move || avatars::fetch(&cache, &ids)).await.unwrap_or_default();
+    Ok(r.into_iter().map(|(id, p)| (id.to_string(), p.map(|p| p.display().to_string()))).collect())
+}
+
+/// Local path of a map preview taken from the user's CS2 install (never bundled), or null.
+#[tauri::command]
+async fn map_image(state: State<'_, AppState>, map: String) -> Cmd<Option<String>> {
+    let cache = state.app_data.join("cache/maps");
+    let ffmpeg = env::find_ffmpeg(&state.roots());
+    let Some(cs2) = env::cs2_dir() else { return Ok(None) };
+    let p = tauri::async_runtime::spawn_blocking(move || mapimg::preview(&cache, &cs2, ffmpeg.as_deref(), &map)).await.ok().flatten();
+    Ok(p.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
+fn environment_status(state: State<AppState>) -> Cmd<env::EnvironmentStatus> {
+    let roots = state.roots();
+    let out = state.settings().map(|s| PathBuf::from(s.render.output_dir)).unwrap_or_else(|_| state.app_data.clone());
+    let probe_dir = out.ancestors().find(|p| p.exists()).map(PathBuf::from).unwrap_or(out);
+    Ok(env::EnvironmentStatus {
+        cs2_path: env::cs2_dir().map(|p| p.display().to_string()),
+        steam_path: env::steam_path().map(|p| p.display().to_string()),
+        hlae_path: env::find_hlae(&roots).map(|p| p.display().to_string()),
+        ffmpeg_path: env::find_ffmpeg(&roots).map(|p| p.display().to_string()),
+        cs2_running: env::cs2_running(),
+        disk_free_bytes: env::disk_free(&probe_dir),
+    })
+}
+
+#[tauri::command]
+async fn install_tools(app: AppHandle) -> Cmd<()> {
+    let st = app.state::<AppState>();
+    let roots = st.roots();
+    let mut which = vec![];
+    if env::find_hlae(&roots).is_none() {
+        which.push("hlae");
+    }
+    if env::find_ffmpeg(&roots).is_none() {
+        which.push("ffmpeg");
+    }
+    let dir = st.app_data.join("tools");
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || tools::install(&app2, &dir, &which))
+        .await
+        .map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+async fn import_demos(app: AppHandle, paths: Vec<String>) -> Cmd<Vec<library::MatchSummary>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        // Parsing is parallel; capture is serialized elsewhere.
+        let results: Vec<AppResult<library::MatchSummary>> = std::thread::scope(|s| {
+            let handles: Vec<_> = paths.iter().map(|p| s.spawn(|| library::import(&st.db, std::path::Path::new(p)))).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(AppError::user("Parser crashed on this demo.")))).collect()
+        });
+        let mut ok = vec![];
+        let mut errors = vec![];
+        for r in results {
+            match r {
+                Ok(m) => ok.push(m),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        if ok.is_empty() && !errors.is_empty() {
+            return Err(AppError::user(errors.join("\n")));
+        }
+        Ok(ok)
+    })
+    .await
+    .map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+fn list_matches(state: State<AppState>) -> Cmd<Vec<library::MatchSummary>> {
+    library::list(&state.db)
+}
+
+#[tauri::command]
+fn get_match(state: State<AppState>, id: String) -> Cmd<library::MatchDetail> {
+    let s = state.settings()?;
+    library::detail(&state.db, &id, s.steam_id.as_deref())
+}
+
+/// Opens a player's Steam community profile in the default browser.
+/// Only a numeric SteamID64 is accepted, so no arbitrary URL can be launched.
+#[tauri::command]
+fn open_steam_profile(steamid: String) -> Cmd<()> {
+    let id: u64 = steamid.parse().map_err(|_| AppError::user("Invalid SteamID."))?;
+    let url = format!("https://steamcommunity.com/profiles/{id}");
+    #[cfg(windows)]
+    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn()?;
+    Ok(())
+}
+
+/// Renders a montage to `<output>/Montages` and adds it to the clip library.
+#[tauri::command]
+async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: montage::Montage) -> Cmd<jobs::Clip> {
+    montage::validate(&montage).map_err(AppError::user)?;
+    let ffmpeg = env::find_ffmpeg(&state.roots()).ok_or_else(|| AppError::user("FFmpeg is not installed. Open Settings → CS2 & tools and click Install tools."))?;
+    let mut inputs = vec![];
+    let mut first_map = String::new();
+    for it in &montage.items {
+        let c = clips::get(&state.db, &it.clip_id)?;
+        let path = std::path::PathBuf::from(&c.path);
+        if !path.is_file() {
+            return Err(AppError::user(format!("Clip file is missing: {}", c.path)));
+        }
+        if first_map.is_empty() {
+            first_map = c.map.clone();
+        }
+        let has_audio = media::probe(&ffmpeg, &path).map(|p| p.has_audio).unwrap_or(false);
+        inputs.push(montage::Input { path, has_audio });
+    }
+    let music = montage.music.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_file());
+    if montage.music.is_some() && music.is_none() {
+        return Err(AppError::user("The music file could not be found."));
+    }
+    let font = ["C:/Windows/Fonts/bahnschrift.ttf", "C:/Windows/Fonts/arialbd.ttf"].iter().map(std::path::PathBuf::from).find(|p| p.is_file());
+    let dir = std::path::PathBuf::from(state.settings()?.render.output_dir).join("Montages");
+    std::fs::create_dir_all(&dir)?;
+    let stem = clipforge_domain::naming::sanitize(if montage.title.trim().is_empty() { "Montage" } else { montage.title.trim() });
+    let out = dir.join(format!("{stem}_{}.mp4", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    let (_, total) = montage::timeline(&montage);
+    let args = montage::ffmpeg_args(&montage, &inputs, music.as_deref(), font.as_deref(), &out);
+    let (ff, out2, app2) = (ffmpeg.clone(), out.clone(), app.clone());
+    tauri::async_runtime::spawn_blocking(move || montage::render(&ff, &args, total, &out2, &|p| { let _ = app2.emit("montage-progress", p); }))
+        .await
+        .map_err(|e| AppError::user(e.to_string()))?
+        .map_err(AppError::user)?;
+    let p = media::probe(&ffmpeg, &out).map_err(AppError::user)?;
+    let thumb = out.with_extension("jpg");
+    let clip = jobs::Clip {
+        id: uuid::Uuid::new_v4().to_string(),
+        match_id: String::new(),
+        job_id: String::new(),
+        path: out.display().to_string(),
+        thumbnail: media::thumbnail(&ffmpeg, &out, (total / 3.0).min(5.0), &thumb).then(|| thumb.display().to_string()),
+        pov: clipforge_domain::PovKind::User,
+        pov_name: if montage.title.trim().is_empty() { "Montage".into() } else { montage.title.trim().to_string() },
+        map: first_map,
+        round: 0,
+        category: "montage".into(),
+        weapon: String::new(),
+        tags: vec!["montage".into()],
+        duration_s: p.duration_s,
+        width: p.width,
+        height: p.height,
+        fps: p.fps.round() as u32,
+        size_bytes: std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        status: "completed".into(),
+        error: None,
+    };
+    clips::insert(&state.db, &clip)?;
+    let _ = app.emit("clip-created", &clip);
+    Ok(clip)
+}
+
+#[tauri::command]
+fn cancel_montage() {
+    montage::cancel();
+}
+
+#[tauri::command]
+fn match_stats(state: State<AppState>, id: String) -> Cmd<Vec<clipforge_domain::stats::PlayerStats>> {
+    Ok(clipforge_domain::stats::compute(&library::match_data(&state.db, &id)?))
+}
+
+#[tauri::command]
+fn remove_match(state: State<AppState>, id: String) -> Cmd<()> {
+    library::remove(&state.db, &id)
+}
+
+#[tauri::command]
+fn plan_clips_cmd(state: State<AppState>, match_id: String, player: String, plan: PlanSettings) -> Cmd<ClipPlan> {
+    let problems = plan.validate();
+    if !problems.is_empty() {
+        return Err(AppError::user(problems.join("; ")));
+    }
+    let m = library::match_data(&state.db, &match_id)?;
+    let pid: u64 = player.parse().map_err(|_| AppError::user("Invalid player id"))?;
+    if m.player(pid).is_none() {
+        return Err(AppError::user("That player is not in this match."));
+    }
+    Ok(plan_clips(&m, pid, &plan))
+}
+
+#[tauri::command]
+fn start_job(state: State<AppState>, match_id: String, player: String, plan: PlanSettings, render: RenderSettings) -> Cmd<jobs::Job> {
+    let pid: u64 = player.parse().map_err(|_| AppError::user("Invalid player id"))?;
+    jobs::create(&state, &match_id, jobs::JobRequest { player: pid, plan, render })
+}
+
+#[tauri::command]
+fn list_jobs(state: State<AppState>) -> Cmd<Vec<jobs::Job>> {
+    jobs::list(&state)
+}
+
+#[tauri::command]
+fn cancel_job(app: AppHandle, state: State<AppState>, id: String) -> Cmd<()> {
+    jobs::cancel(&state, &app, &id)
+}
+
+#[tauri::command]
+fn retry_job(app: AppHandle, state: State<AppState>, id: String) -> Cmd<jobs::Job> {
+    jobs::retry(&state, &app, &id)
+}
+
+#[tauri::command]
+fn remove_job(state: State<AppState>, id: String) -> Cmd<()> {
+    jobs::remove(&state, &id)
+}
+
+#[tauri::command]
+fn list_clips(state: State<AppState>) -> Cmd<Vec<jobs::Clip>> {
+    clips::list(&state.db)
+}
+
+#[tauri::command]
+fn rename_clip(state: State<AppState>, id: String, name: String) -> Cmd<jobs::Clip> {
+    clips::rename(&state.db, &id, &name)
+}
+
+#[tauri::command]
+fn delete_clips(state: State<AppState>, ids: Vec<String>) -> Cmd<()> {
+    clips::delete(&state.db, &ids)
+}
+
+#[tauri::command]
+async fn trim_clip(app: AppHandle, id: String, start_s: f64, end_s: f64) -> Cmd<jobs::Clip> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let ffmpeg = env::find_ffmpeg(&st.roots()).ok_or_else(|| AppError::user("FFmpeg is not installed."))?;
+        clips::trim(&st.db, &ffmpeg, &id, start_s, end_s)
+    })
+    .await
+    .map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+fn reveal_clip(state: State<AppState>, id: String) -> Cmd<()> {
+    clips::reveal(&state.db, &id)
+}
+
+fn init_logging(dir: &std::path::Path) {
+    use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+    let file = tracing_appender::rolling::daily(dir, "clipforge.log");
+    let _ = tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(fmt::layer().json().with_writer(file))
+        .try_init();
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let app_data = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&app_data)?;
+            init_logging(&app.path().app_log_dir().unwrap_or_else(|_| app_data.join("logs")));
+            let videos = app.path().video_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| app_data.display().to_string());
+            let state = AppState {
+                db: db::Db::open(&app_data.join("clipforge.db"))?,
+                queue: jobs::Queue::default(),
+                temp_dir: app_data.join("capture"),
+                resources: app.path().resource_dir().ok(),
+                app_data,
+                videos_dir: videos,
+                settings_cache: Mutex::new(None),
+            };
+            jobs::recover(&state)?;
+            app.manage(state);
+            jobs::spawn_worker(app.handle().clone());
+            tracing::info!(version = env!("CARGO_PKG_VERSION"), "started");
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            map_image,
+            match_stats,
+            render_montage,
+            cancel_montage,
+            open_steam_profile,
+            steam_avatars,
+            get_settings,
+            save_settings,
+            environment_status,
+            install_tools,
+            import_demos,
+            list_matches,
+            get_match,
+            remove_match,
+            plan_clips_cmd,
+            start_job,
+            list_jobs,
+            cancel_job,
+            retry_job,
+            remove_job,
+            list_clips,
+            rename_clip,
+            delete_clips,
+            trim_clip,
+            reveal_clip
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running CS2 ClipForge");
+}
