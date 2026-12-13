@@ -29,7 +29,7 @@ pub const PROVIDERS: &[Provider] = &[
     Provider { id: "xai", name: "xAI Grok", base: "https://api.x.ai/v1", key_url: "https://console.x.ai", models: &["grok-4", "grok-3", "grok-3-mini"] },
     Provider { id: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1", key_url: "https://platform.deepseek.com/api_keys", models: &["deepseek-reasoner", "deepseek-chat"] },
     Provider { id: "mistral", name: "Mistral", base: "https://api.mistral.ai/v1", key_url: "https://console.mistral.ai/api-keys", models: &["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"] },
-    Provider { id: "nvidia", name: "NVIDIA NIM", base: "https://integrate.api.nvidia.com/v1", key_url: "https://build.nvidia.com", models: &["meta/llama-3.1-405b-instruct", "nvidia/llama-3.1-nemotron-70b-instruct", "meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct"] },
+    Provider { id: "nvidia", name: "NVIDIA NIM", base: "https://integrate.api.nvidia.com/v1", key_url: "https://build.nvidia.com", models: &["nvidia/nemotron-3-ultra-550b-a55b", "moonshotai/kimi-k3.1-pro", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash", "mistralai/mistral-large-4-1t-a52b"] },
     Provider { id: "openrouter", name: "OpenRouter", base: "https://openrouter.ai/api/v1", key_url: "https://openrouter.ai/keys", models: &["openrouter/auto"] },
     Provider { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", key_url: "https://console.groq.com/keys", models: &["llama-3.3-70b-versatile", "llama-3.1-8b-instant"] },
 ];
@@ -158,7 +158,7 @@ Description: 2 short paragraphs about the montage, then a 'Maps' list in the giv
 Write in the requested language. Answer with JSON only: {\"title\": \"...\", \"description\": \"...\"}";
 
 fn call(p: &Provider, model: &str, k: &str, prompt: &str) -> Result<String, Fail> {
-    let c = http(90).map_err(|e| Fail::Next(e.to_string()))?;
+    let c = http(180).map_err(|e| Fail::Next(e.to_string()))?;
     let (url, body) = if p.id == "anthropic" {
         (
             format!("{}/messages", p.base),
@@ -228,6 +228,9 @@ fn chain(c: &AiConfig) -> AppResult<Vec<(&'static Provider, String)>> {
             v.push((p, c.model.clone()));
         }
         v.extend(p.models.iter().filter(|m| **m != c.model).map(|m| (p, m.to_string())));
+        // Providers retire models; whatever the key can use today comes after the defaults.
+        let extra: Vec<String> = live_text_models(p).into_iter().filter(|m| !v.iter().any(|(_, x)| x == m)).collect();
+        v.extend(extra.into_iter().map(|m| (p, m)));
         return Ok(v);
     }
     let keyed: Vec<&Provider> = PROVIDERS.iter().filter(|p| key(p.id).is_some()).collect();
@@ -236,7 +239,22 @@ fn chain(c: &AiConfig) -> AppResult<Vec<(&'static Provider, String)>> {
     }
     // Tier by tier: every provider's strongest model, then every second-strongest, …
     let depth = keyed.iter().map(|p| p.models.len()).max().unwrap_or(0);
-    Ok((0..depth).flat_map(|i| keyed.iter().filter_map(move |p| p.models.get(i).map(|m| (*p, m.to_string())))).collect())
+    let mut v: Vec<(&'static Provider, String)> = (0..depth).flat_map(|i| keyed.iter().filter_map(move |p| p.models.get(i).map(|m| (*p, m.to_string())))).collect();
+    // Then each provider's live list, in case its defaults were retired.
+    for p in keyed {
+        for m in live_text_models(p) {
+            if !v.iter().any(|(q, x)| q.id == p.id && *x == m) {
+                v.push((p, m));
+            }
+        }
+    }
+    Ok(v)
+}
+
+/// Chat models the key can use now (best effort; empty when the list cannot be fetched).
+fn live_text_models(p: &Provider) -> Vec<String> {
+    const SKIP: &[&str] = &["guard", "safety", "detector", "clip", "pii", "calibration", "translate", "coder", "decider", "embed", "rerank", "parse"];
+    list_models(p.id).unwrap_or_default().into_iter().filter(|m| !SKIP.iter().any(|x| m.contains(x))).take(12).collect()
 }
 
 pub fn suggest(dir: &Path, prompt: &str) -> AppResult<Suggestion> {
@@ -291,5 +309,30 @@ mod tests {
         assert!(depth >= 3);
         assert!(PROVIDERS.iter().any(|p| p.id == "nvidia"));
         assert!(PROVIDERS.iter().all(|p| !p.models.is_empty() && p.base.starts_with("https://")));
+    }
+}
+
+#[cfg(test)]
+mod live_check {
+    use super::*;
+
+    /// `cargo test -- --ignored nvidia_live`: tries every NVIDIA model with the stored key
+    /// (prints statuses only, never the key).
+    #[test]
+    #[ignore]
+    fn nvidia_live() {
+        let p = provider("nvidia").unwrap();
+        let Some(k) = key("nvidia") else { return println!("no nvidia key stored") };
+        match list_models("nvidia") {
+            Ok(m) => println!("models listed: {} {:?}", m.len(), m),
+            Err(e) => println!("list error: {e:?}"),
+        }
+        for m in p.models {
+            let t = std::time::Instant::now();
+            match call(p, m, &k, "Player XANTARES, map Mirage. Language: Turkish.") {
+                Ok(r) => println!("{m}: OK in {:?} parse={}", t.elapsed(), parse(&r).is_some()),
+                Err(Fail::Next(e)) | Err(Fail::Provider(e)) => println!("{m}: FAIL in {:?} {e}", t.elapsed()),
+            }
+        }
     }
 }

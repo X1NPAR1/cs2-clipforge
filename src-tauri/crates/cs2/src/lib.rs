@@ -64,6 +64,8 @@ pub struct Segment {
     pub spec_target: String,
     pub start_tick: i32,
     pub end_tick: i32,
+    /// The POV player's own crosshair code from the demo (applied when no fixed code is set).
+    pub crosshair: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -192,11 +194,13 @@ pub fn build_cfgs(cfg: &SessionConfig, session_id: &str) -> Vec<(String, String)
 
     for (i, s) in cfg.segments.iter().enumerate() {
         let seek = (s.start_tick - sec(2.0)).max(130);
-        // No code set: show every spectated player's own crosshair (as in their game).
-        // With a code: hide observed crosshairs and draw the chosen one for every POV.
-        let xhair = match cfg.crosshair_code.as_deref() {
-            Some(c) => format!("; cl_show_observer_crosshair 0; apply_crosshair_code {}", c.replace(['"', ';'], "")),
-            None => "; cl_show_observer_crosshair 2".to_string(),
+        // A fixed code from Settings wins; otherwise the POV player's own code read from the demo
+        // is applied explicitly (the observer-crosshair sync is unreliable in GOTV demos). Without
+        // either, CS2's observer crosshair shows whatever the demo provides.
+        let code = cfg.crosshair_code.as_deref().or(s.crosshair.as_deref());
+        let xhair = match code {
+            Some(c) => format!("; crosshair 1; cl_show_observer_crosshair 0; apply_crosshair_code {}", c.replace(['"', ';', ' '], "")),
+            None => "; crosshair 1; cl_show_observer_crosshair 2".to_string(),
         };
         let lock = format!("spec_mode 1; spec_player {}; spec_show_xray 0; {hud}{xhair}", quote(&s.spec_target));
         let next = if i + 1 < cfg.segments.len() { format!("exec clipforge_{session_id}_{}", i + 1) } else { "quit".into() };
@@ -405,8 +409,8 @@ mod tests {
             tick_rate: 64.0,
             crosshair_code: None,
             segments: vec![
-                Segment { name: "a".into(), spec_target: "5".into(), start_tick: 5000, end_tick: 5600 },
-                Segment { name: "b".into(), spec_target: "7".into(), start_tick: 4900, end_tick: 5300 },
+                Segment { name: "a".into(), spec_target: "5".into(), start_tick: 5000, end_tick: 5600, crosshair: None },
+                Segment { name: "b".into(), spec_target: "7".into(), start_tick: 4900, end_tick: 5300, crosshair: Some("CSGO-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE".into()) },
             ],
         }
     }

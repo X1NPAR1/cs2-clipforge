@@ -34,6 +34,9 @@ pub struct PlayerSlot {
     pub entity_id: Option<i32>,
     #[serde(default)]
     pub clan: Option<String>,
+    /// The player's own crosshair share code (`CSGO-…`), when the demo carries it.
+    #[serde(default)]
+    pub crosshair: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,7 +53,7 @@ pub struct ParsedDemo {
     pub version: u32,
 }
 
-pub const PARSER_VERSION: u32 = 3;
+pub const PARSER_VERSION: u32 = 4;
 
 /// Port of the parser abstraction so the app never depends on parser types.
 pub trait DemoParser {
@@ -129,7 +132,7 @@ impl DemoParser for DemoParser2 {
         let mmap = create_mmap(path).map_err(|e| DemoError::Io(format!("{e:?}")))?;
         let huf = create_huffman_lookup_table();
 
-        let friendly_player = vec!["team_num".to_string(), "entity_id".to_string(), "user_id".to_string(), "team_clan_name".to_string()];
+        let friendly_player = vec!["team_num".to_string(), "entity_id".to_string(), "user_id".to_string(), "team_clan_name".to_string(), "crosshair_code".to_string()];
         let friendly_other = vec!["total_rounds_played".to_string()];
         let real_player = rm_user_friendly_names(&friendly_player).map_err(|e| DemoError::Parse(format!("{e:?}")))?;
         let real_other = rm_user_friendly_names(&friendly_other).map_err(|e| DemoError::Parse(format!("{e:?}")))?;
@@ -418,6 +421,11 @@ fn read_slots(
         Some(VarVec::StrDict(d)) => d.codes.iter().map(|c| d.values.get(*c as usize).cloned()).collect(),
         _ => vec![],
     };
+    let xhairs: Vec<Option<String>> = match col("crosshair_code") {
+        Some(VarVec::String(v)) => v,
+        Some(VarVec::StrDict(d)) => d.codes.iter().map(|c| d.values.get(*c as usize).cloned()).collect(),
+        _ => vec![],
+    };
     Some(
         steamids
             .iter()
@@ -428,6 +436,7 @@ fn read_slots(
                     user_id: user.get(i).copied().flatten(),
                     entity_id: entity.get(i).copied().flatten(),
                     clan: clans.get(i).cloned().flatten().filter(|c| !c.trim().is_empty()),
+                    crosshair: xhairs.get(i).cloned().flatten().filter(|c| c.starts_with("CSGO-")),
                 })
             })
             .collect(),
@@ -449,6 +458,9 @@ mod tests {
             assert_eq!(d.data.players.iter().filter(|p| p.start_side.is_some()).count(), 10, "{}", entry.display());
             assert!(d.data.kills.iter().all(|k| k.round >= 1));
             assert_eq!(d.slots.len(), 10, "{}: slots", entry.display());
+            for s in &d.slots {
+                println!("{} {:?} {:?}", s.steamid, d.data.players.iter().find(|p| p.steamid == s.steamid).map(|p| p.name.clone()), s.crosshair);
+            }
             n += 1;
         }
         assert!(n > 0);

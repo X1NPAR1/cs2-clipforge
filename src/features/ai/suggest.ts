@@ -12,6 +12,8 @@ export interface MontageFacts {
   kills: number;
   categories: string[];
   weapons: string[];
+  /** How many clips of each highlight kind (3K, 4K, ACE, clutch …), most first. */
+  counts?: { name: string; n: number }[];
 }
 
 export async function gatherFacts(items: MontageItem[], byId: Map<string, Clip>): Promise<MontageFacts> {
@@ -47,6 +49,7 @@ export async function gatherFacts(items: MontageItem[], byId: Map<string, Clip>)
     clips: clips.length,
     kills: clips.reduce((n, c) => n + (c.kill_times?.length ?? 0), 0),
     categories: count(clips.map((c) => c.category)).slice(0, 6),
+    counts: count(clips.map((c) => c.category)).map((name) => ({ name, n: clips.filter((c) => c.category === name).length })),
     weapons: count(clips.map((c) => c.weapon).filter(Boolean)).slice(0, 6),
   };
 }
@@ -71,21 +74,72 @@ export function buildPrompt(f: MontageFacts, language: "en" | "tr"): string {
     .join("\n");
 }
 
-/** Offline fallback when no AI key is set or every model failed. */
+/** Offline fallback when no AI key is set or every model failed: a structured, YouTube-ready text. */
 export function templateSuggestion(f: MontageFacts, language: "en" | "tr"): { title: string; description: string } {
-  const who = f.players[0] ?? "CS2";
-  const teamOf = (m: MontageFacts["maps"][number]) => m.teamA && m.teamB;
-  const vs = f.maps.find(teamOf);
-  const maps = f.maps.map((m) => m.map).join(" & ");
   const tr = language === "tr";
-  const title = vs
-    ? `${who} vs ${vs.teamB.toLowerCase().includes(who.toLowerCase()) ? vs.teamA : `${vs.teamA} / ${vs.teamB}`} — ${maps} ${tr ? "Killleri" : "Highlights"} | CS2`
-    : `${who} — ${maps} ${tr ? "Kill Montajı" : "Frag Movie"} | CS2`;
-  const lines = f.maps.map((m) => `• ${m.map}: ${m.teamA} ${m.scoreA}–${m.scoreB} ${m.teamB}`.trim());
-  const tags = ["#CS2", "#CounterStrike2", `#${who.replace(/\W/g, "")}`, ...f.maps.map((m) => `#${m.map.replace(/\W/g, "")}`), tr ? "#Montaj" : "#FragMovie", "#Highlights"];
-  const description = tr
-    ? `${who} oyuncusunun ${maps} maçlarındaki en iyi anları: ${f.clips} klip${f.kills ? `, ${f.kills} kill` : ""}.\n\nHaritalar:\n${lines.join("\n")}\n\n${tags.join(" ")}`
-    : `The best moments of ${who} on ${maps}: ${f.clips} clips${f.kills ? `, ${f.kills} kills` : ""}.\n\nMaps:\n${lines.join("\n")}\n\n${tags.join(" ")}`;
+  const who = f.players[0] ?? "CS2";
+  const mapsList = f.maps.map((m) => m.map);
+  const maps = mapsList.join(" · ");
+  const vs = f.maps.find((m) => m.teamA && m.teamB);
+  const matchup = vs ? `${vs.teamA} vs ${vs.teamB}` : "";
+  // The map where the player shone the most drives the headline.
+  const best = [...f.maps].filter((m) => m.player).sort((a, b) => (b.player!.rating - a.player!.rating) || (b.player!.kills - a.player!.kills))[0];
+  const big = (f.counts ?? []).find((c) => /^(ACE|5K|4K)$/i.test(c.name));
+  let hook: string;
+  if (best?.player) {
+    const p = best.player;
+    const stat = `${p.kills}-${p.deaths} ${best.map}${p.rating ? ` (${p.rating.toFixed(2)} Rating)` : ""}`;
+    hook = tr ? `${who.toUpperCase()} ŞOV YAPTI! ${stat}` : `${who.toUpperCase()} WENT OFF! ${stat}`;
+  } else if (big) {
+    hook = tr ? `${who.toUpperCase()} ${big.name.toUpperCase()} ATTI!` : `${who.toUpperCase()} ${big.name.toUpperCase()}!`;
+  } else {
+    hook = tr ? `${who} – En İyi Anlar` : `${who} – Best Moments`;
+  }
+  const tail = matchup ? `${matchup} CS2 Highlights` : `${maps} | CS2 Highlights`;
+  let title = `${hook} | ${tail}`;
+  if (title.length > 100) title = `${hook} | CS2 Highlights`;
+
+  const kills = f.kills ? (tr ? `${f.kills} kill` : `${f.kills} kills`) : "";
+  const intro = tr
+    ? `${who}${matchup ? `, ${matchup} karşılaşmasında` : ""} sahneyi tek başına kapattı! ${maps} ${mapsList.length > 1 ? "haritalarından" : "haritasından"} en iyi anlarını ${f.clips} klipte${kills ? ` ve ${kills} ile` : ""} tek montajda topladım.`
+    : `${who} took over${matchup ? ` in ${matchup}` : ""}! The best moments from ${maps}, packed into ${f.clips} clips${kills ? ` and ${kills}` : ""}.`;
+  const mapLines = f.maps.map((m) => {
+    const score = m.teamA && m.teamB ? `${m.teamA} ${m.scoreA}–${m.scoreB} ${m.teamB}` : `${m.scoreA}–${m.scoreB}`;
+    const p = m.player;
+    const stat = p ? ` — ${p.name}: ${p.kills}/${p.deaths} K/D, ${tr ? "%" : ""}${p.hs}${tr ? "" : "%"} HS${p.rating ? `, ${p.rating.toFixed(2)} rating` : ""}` : "";
+    return `• ${m.map}: ${score}${stat}`;
+  });
+  const highlights = [
+    ...(f.counts ?? []).filter((c) => /^(ACE|[2-5]K)$/i.test(c.name) || /clutch/i.test(c.name)).slice(0, 4).map((c) => `${c.n}× ${c.name}`),
+    ...f.weapons.slice(0, 3),
+  ];
+  const event = f.maps.find((m) => m.event)?.event;
+  const date = f.maps.find((m) => m.date)?.date?.slice(0, 10);
+  const tags = [
+    `#${who.replace(/\W/g, "")}`,
+    "#CS2",
+    "#CounterStrike2",
+    ...(vs ? [vs.teamA, vs.teamB].map((x) => `#${x.replace(/\W/g, "")}`) : []),
+    ...mapsList.map((m) => `#${m.replace(/\W/g, "")}`),
+    "#CS2Highlights",
+    tr ? "#Montaj" : "#FragMovie",
+  ].filter((x, i, a) => x.length > 1 && a.indexOf(x) === i);
+  const L = tr
+    ? { maps: "🗺️ Haritalar ve skorlar", hi: "🔥 Öne çıkanlar", ev: "🏆 Etkinlik", date: "📅 Tarih", cta: "👍 Beğenmeyi ve abone olmayı unutma, sıradaki montajda görüşürüz!" }
+    : { maps: "🗺️ Maps & scores", hi: "🔥 Highlights", ev: "🏆 Event", date: "📅 Date", cta: "👍 Like and subscribe for more CS2 highlights!" };
+  const description = [
+    intro,
+    "",
+    L.maps,
+    ...mapLines,
+    ...(highlights.length ? ["", `${L.hi}: ${highlights.join(" · ")}`] : []),
+    ...(event ? [`${L.ev}: ${event}`] : []),
+    ...(date ? [`${L.date}: ${date}`] : []),
+    "",
+    L.cta,
+    "",
+    tags.join(" "),
+  ].join("\n");
   return { title: title.slice(0, 100), description };
 }
 

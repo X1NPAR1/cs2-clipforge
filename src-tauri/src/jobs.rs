@@ -315,7 +315,13 @@ fn execute(
     let segments: Vec<clipforge_cs2::Segment> = order
         .iter()
         .enumerate()
-        .map(|(i, c)| clipforge_cs2::Segment { name: format!("s{i:03}"), spec_target: name_of(c.pov_steamid, &c.pov_name), start_tick: c.start_tick, end_tick: c.end_tick })
+        .map(|(i, c)| clipforge_cs2::Segment {
+            name: format!("s{i:03}"),
+            spec_target: name_of(c.pov_steamid, &c.pov_name),
+            start_tick: c.start_tick,
+            end_tick: c.end_tick,
+            crosshair: parsed.slots.iter().find(|s| s.steamid == c.pov_steamid).and_then(|s| s.crosshair.clone()),
+        })
         .collect();
     let session = clipforge_cs2::SessionConfig {
         demo: demo.clone(),
