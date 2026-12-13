@@ -222,7 +222,7 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
     let mut montage = montage;
     // Cinematic bars become a real wide frame (the area between the bars, no extra zoom), so
     // players do not add side bars around drawn ones (e.g. YouTube on wide phone screens).
-    if montage.letterbox && (montage.width as f64 / montage.height as f64) < 1.9 {
+    if montage.letterbox && montage.letterbox_mode != "bars" && (montage.width as f64 / montage.height as f64) < 1.9 {
         montage.height = ((montage.height as f64 * 0.78 / 2.0).round() as u32 * 2).max(144);
     }
     let (ff, out2, app2, mm) = (ffmpeg.clone(), out.clone(), app.clone(), montage.clone());

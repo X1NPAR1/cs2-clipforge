@@ -85,6 +85,9 @@ pub struct Montage {
     pub game_volume: f64,
     pub look: String,
     pub letterbox: bool,
+    /// "wide" (default): a real wide frame between the bars; "bars": 16:9 with black bars drawn.
+    #[serde(default)]
+    pub letterbox_mode: String,
     pub fade_in_s: f64,
     pub fade_out_s: f64,
     /// Title card text drawn over the first seconds; empty = none.
@@ -559,6 +562,7 @@ mod tests {
             game_volume: 1.0,
             look: "cinematic".into(),
             letterbox: true,
+            letterbox_mode: String::new(),
             fade_in_s: 0.5,
             fade_out_s: 1.0,
             intro_text: "ACE: it's 100%".into(),
@@ -840,7 +844,7 @@ mod tests_support {
         Montage {
             title: "t".into(), items, music: None, music_start_s: 0.0, music_end_s: None, music_fade_in_s: 0.0, music_fade_out_s: 0.0,
             temperature: 0.0, saturation: 1.0, contrast: 1.0, brightness: 0.0, music_volume: 0.8, game_volume: 1.0, look: "none".into(),
-            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5, scoreboards: vec![], scoreboard_s: 5.0, music_offset_s: 0.0, texts: vec![], media: vec![],
+            letterbox: false, letterbox_mode: String::new(), fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5, scoreboards: vec![], scoreboard_s: 5.0, music_offset_s: 0.0, texts: vec![], media: vec![],
         }
     }
 }

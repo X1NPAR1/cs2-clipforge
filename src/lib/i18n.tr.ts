@@ -524,4 +524,7 @@ export const tr: Record<string, string> = {
   "Reset music trim": "Müzik kırpmasını sıfırla",
   "Image": "Görsel",
   "Add image at playhead": "Oynatma noktasına görsel ekle",
+  "Bar style": "Şerit tipi",
+  "Wide frame (default)": "Geniş kare (varsayılan)",
+  "16:9 with black bars": "16:9 + siyah şerit",
 };

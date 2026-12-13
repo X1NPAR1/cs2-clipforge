@@ -1509,6 +1509,20 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
             <Field label={t("Cinematic bars")}>
               <Switch label={t("Cinematic bars")} checked={m.letterbox} onChange={(letterbox) => set({ letterbox })} />
             </Field>
+            {m.letterbox && (
+              <Field label={t("Bar style")}>
+                <Select
+                  label={t("Bar style")}
+                  className="w-44"
+                  value={m.letterbox_mode === "bars" ? "bars" : "wide"}
+                  onChange={(v) => set({ letterbox_mode: v })}
+                  options={[
+                    { value: "wide", label: t("Wide frame (default)") },
+                    { value: "bars", label: t("16:9 with black bars") },
+                  ]}
+                />
+              </Field>
+            )}
             <Slider label={t("Fade in")} min={0} max={10} step={0.25} value={m.fade_in_s} fmt={(v) => `${v}s`} onChange={(v) => set({ fade_in_s: v })} />
             <Slider label={t("Fade out")} min={0} max={10} step={0.25} value={m.fade_out_s} fmt={(v) => `${v}s`} onChange={(v) => set({ fade_out_s: v })} />
           </Section>

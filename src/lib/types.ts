@@ -262,6 +262,8 @@ export interface Montage {
   game_volume: number;
   look: string;
   letterbox: boolean;
+  /** "wide" (default) or "bars". */
+  letterbox_mode?: string;
   fade_in_s: number;
   fade_out_s: number;
   intro_text: string;
