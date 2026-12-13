@@ -1,0 +1,11 @@
+import { chromium } from "@playwright/test";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages().find((p) => p.url().includes("localhost:1420"));
+const s = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("get_settings"));
+console.log("edits_dir" in s.render ? "rebuilt" : "old backend");
+const m = await page.evaluate(() => JSON.parse(localStorage.getItem("clipforge.montage.v1")));
+m.width = 1280; m.height = 720; m.fps = 60;
+const c = await page.evaluate((mm) => window.__TAURI_INTERNALS__.invoke("render_montage", { montage: mm }), m);
+console.log(c.path, c.duration_s);
+await page.evaluate((id) => window.__TAURI_INTERNALS__.invoke("reveal_clip", { id }), c.id);
+await browser.close();

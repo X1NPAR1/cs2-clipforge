@@ -126,6 +126,7 @@ export interface RenderSettings {
   killfeed_player_only: boolean;
   crosshair_code: string | null;
   output_dir: string;
+  edits_dir: string;
   filename_template: string;
 }
 

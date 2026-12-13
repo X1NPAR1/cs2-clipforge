@@ -432,3 +432,38 @@ pub fn render(ffmpeg: &Path, args: &[String], total_s: f64, out: &Path, on_progr
     on_progress(1.0);
     Ok(())
 }
+
+#[cfg(test)]
+mod render_check {
+    use super::*;
+
+    /// `cargo test -- --ignored print_args`: prints a real graph for manual FFmpeg checks.
+    #[test]
+    #[ignore]
+    fn print_args() {
+        let dir = std::env::var("MONTAGE_DIR").unwrap();
+        let d = Path::new(&dir);
+        let it = |tr: &str| MontageItem { clip_id: "c".into(), in_s: 0.0, out_s: 6.0, speed: 1.0, transition: tr.into(), transition_s: 0.6 };
+        let mut m = tests_support::montage(vec![it("cut"), it("fadeblack")]);
+        m.fade_in_s = 1.0;
+        m.fade_out_s = 2.0;
+        m.music_fade_in_s = 2.0;
+        m.music_fade_out_s = 3.0;
+        let inputs = [Input { path: d.join("a.mp4"), has_audio: true }, Input { path: d.join("b.mp4"), has_audio: true }];
+        for a in ffmpeg_args(&m, &inputs, Some(&d.join("m.wav")), None, &d.join("out.mp4")) {
+            println!("ARG\t{a}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_support {
+    use super::*;
+    pub fn montage(items: Vec<MontageItem>) -> Montage {
+        Montage {
+            title: "t".into(), items, music: None, music_start_s: 0.0, music_end_s: None, music_fade_in_s: 0.0, music_fade_out_s: 0.0,
+            temperature: 0.0, saturation: 1.0, contrast: 1.0, brightness: 0.0, music_volume: 0.8, game_volume: 1.0, look: "none".into(),
+            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60,
+        }
+    }
+}

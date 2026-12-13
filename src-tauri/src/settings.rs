@@ -41,6 +41,9 @@ pub struct RenderSettings {
     pub killfeed_player_only: bool,
     pub crosshair_code: Option<String>,
     pub output_dir: String,
+    /// Where editor output (montages, trims) is saved; empty = "<output_dir>\Edits".
+    #[serde(default)]
+    pub edits_dir: String,
     pub filename_template: String,
 }
 
@@ -122,6 +125,7 @@ impl AppSettings {
                 killfeed_player_only: true,
                 crosshair_code: None,
                 output_dir: format!("{videos_dir}\\CS2 ClipForge"),
+                edits_dir: String::new(),
                 filename_template: "{date}_{map}_R{round}_{category}_{pov}_{player}".into(),
             },
             check_updates: true,
@@ -169,5 +173,16 @@ mod tests {
         s.steam_id = Some("123".into());
         assert!(s.save(&db).is_err());
         assert!(AppSettings::defaults("x").render.validate().is_ok());
+    }
+}
+
+impl RenderSettings {
+    /// Folder for editor output (montages and trims); empty setting = "<output_dir>\Edits".
+    pub fn edits_dir(&self) -> std::path::PathBuf {
+        if self.edits_dir.trim().is_empty() {
+            std::path::Path::new(&self.output_dir).join("Edits")
+        } else {
+            std::path::PathBuf::from(self.edits_dir.trim())
+        }
     }
 }

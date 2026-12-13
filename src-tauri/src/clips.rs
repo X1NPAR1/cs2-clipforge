@@ -59,17 +59,18 @@ pub fn delete(db: &Db, ids: &[String]) -> AppResult<()> {
     Ok(())
 }
 
-pub fn trim(db: &Db, ffmpeg: &Path, id: &str, start: f64, end: f64) -> AppResult<Clip> {
+pub fn trim(db: &Db, ffmpeg: &Path, id: &str, start: f64, end: f64, dir: &Path) -> AppResult<Clip> {
     let c = get(db, id)?;
     if !(0.0..c.duration_s + 0.05).contains(&start) || end <= start + 0.1 || end > c.duration_s + 0.05 {
         return Err(AppError::user("Invalid trim range."));
     }
     let src = PathBuf::from(&c.path);
     let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let mut out = src.with_file_name(format!("{stem}_trim.mp4"));
+    std::fs::create_dir_all(dir)?;
+    let mut out = dir.join(format!("{stem}_trim.mp4"));
     let mut n = 2;
     while out.exists() {
-        out = src.with_file_name(format!("{stem}_trim{n}.mp4"));
+        out = dir.join(format!("{stem}_trim{n}.mp4"));
         n += 1;
     }
     crate::media::trim(ffmpeg, &src, start, end, &out).map_err(AppError::user)?;
@@ -97,7 +98,11 @@ pub fn reveal(db: &Db, id: &str) -> AppResult<()> {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("explorer.exe").arg("/select,").arg(&path).spawn()?;
+        // Explorer only selects the file for a backslash path passed as one `/select,"…"` argument;
+        // otherwise it silently opens Documents.
+        use std::os::windows::process::CommandExt;
+        let p = path.display().to_string().replace('/', "\\");
+        std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{p}\"")).spawn()?;
     }
     Ok(())
 }

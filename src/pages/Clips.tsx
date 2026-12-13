@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import clsx from "clsx";
 import { Check, Film, FolderOpen, Pencil, Play, Scissors, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { VideoPlayer } from "../components/VideoPlayer";
 import { useApp } from "../app/store";
 import { PageTitle } from "../components/Shell";
 import { Button, Card, EmptyState, ErrorBanner, IconButton, Select, Spinner, Tag } from "../components/ui";
@@ -109,7 +110,7 @@ export function Clips() {
           ) : (
             <div className="space-y-4">
               {current.status === "completed" ? (
-                <video key={current.id} src={convertFileSrc(current.path)} controls className="aspect-video w-full rounded-lg border border-line bg-black" />
+                <VideoPlayer key={current.id} src={convertFileSrc(current.path)} className="aspect-video w-full border border-line" />
               ) : (
                 <ErrorBanner message={current.error ?? t("Render failed")} />
               )}

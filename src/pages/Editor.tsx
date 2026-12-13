@@ -1,5 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { Save, Scissors } from "lucide-react";
+import { FolderOpen, Save, Scissors } from "lucide-react";
+import { VideoPlayer, type VideoPlayerHandle } from "../components/VideoPlayer";
+import type { Clip } from "../lib/types";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../app/store";
 import { PageTitle } from "../components/Shell";
@@ -46,12 +48,12 @@ function TrimEditor() {
   const ready = (clips ?? []).filter((c) => c.status === "completed");
   const clip = ready.find((c) => c.id === clipId) ?? null;
 
-  const video = useRef<HTMLVideoElement>(null);
+  const player = useRef<VideoPlayerHandle>(null);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [time, setTime] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Clip | null>(null);
 
   useEffect(() => {
     if (clip) setRange([0, clip.duration_s]);
@@ -88,18 +90,7 @@ function TrimEditor() {
           <p className="py-10 text-center text-[13px] text-muted">{t("Choose a clip to edit.")}</p>
         ) : (
           <>
-            <video
-              ref={video}
-              key={clip.id}
-              src={convertFileSrc(clip.path)}
-              controls
-              onTimeUpdate={(e) => {
-                const t = e.currentTarget.currentTime;
-                setTime(t);
-                if (t > range[1]) e.currentTarget.pause();
-              }}
-              className="min-h-0 flex-1 rounded-lg border border-line bg-black object-contain"
-            />
+            <VideoPlayer ref={player} key={clip.id} src={convertFileSrc(clip.path)} range={range} onTime={setTime} className="min-h-0 flex-1 border border-line" />
             <div>
               <div className="relative h-10 rounded-lg border border-line bg-s2">
                 <div className="absolute inset-y-0 rounded-lg border-2 border-accent bg-accent-soft" style={{ left: `${pct(range[0])}%`, right: `${100 - pct(range[1])}%` }} />
@@ -119,7 +110,7 @@ function TrimEditor() {
                       onChange={(e) => {
                         const v = Number(e.target.value);
                         setRange(([a, b]) => (i === 0 ? [Math.min(v, b - 0.1), b] : [a, Math.max(v, a + 0.1)]));
-                        if (video.current) video.current.currentTime = v;
+                        player.current?.seek(v);
                       }}
                       className="mt-1 w-full accent-[var(--accent)]"
                     />
@@ -128,9 +119,18 @@ function TrimEditor() {
               </div>
             </div>
             {error && <ErrorBanner message={error} />}
-            {saved && <p className="text-[13px] text-success">Saved as {saved}</p>}
+            {saved && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-[13px]">
+                <span className="truncate">
+                  {t("Saved as")} {saved.path.split(/[\/]/).pop()}
+                </span>
+                <Button size="sm" icon={FolderOpen} onClick={() => api.revealClip(saved.id).catch((e) => setError(errorMessage(e)))}>
+                  {t("Go to video")}
+                </Button>
+              </div>
+            )}
             <div className="flex items-center justify-between">
-              <span className="tabular text-[13px] text-muted">Selection: {formatDuration(range[1] - range[0])} of {formatDuration(dur)}</span>
+              <span className="tabular text-[13px] text-muted">{t("Selection")}: {formatDuration(range[1] - range[0])} / {formatDuration(dur)}</span>
               <Button
                 variant="primary"
                 icon={Save}
@@ -142,7 +142,7 @@ function TrimEditor() {
                   try {
                     const c = await api.trimClip(clip.id, range[0], range[1]);
                     addClip(c);
-                    setSaved(c.path.split(/[\\/]/).pop() ?? c.path);
+                    setSaved(c);
                   } catch (e) {
                     setError(errorMessage(e));
                   } finally {

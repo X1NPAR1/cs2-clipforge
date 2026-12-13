@@ -41,6 +41,7 @@ export function Settings() {
   }, []);
   if (!settings) return <Spinner label={t("Loading settings…")} />;
   const r = settings.render;
+  const editsDir = r.edits_dir || `${r.output_dir}\\Edits`;
   const p = settings.plan;
 
   return (
@@ -99,17 +100,37 @@ export function Settings() {
         </Card>
         <Card className="p-4">
           <h2 className="mb-1 text-[15px] font-semibold">{t("Video")}</h2>
-          <Field label={t("Output folder")} hint={r.output_dir}>
-            <Button
-              size="sm"
-              icon={FolderOpen}
-              onClick={async () => {
-                const dir = await open({ directory: true });
-                if (typeof dir === "string") update((s) => ({ ...s, render: { ...s.render, output_dir: dir } }));
-              }}
-            >
-              {t("Change")}
-            </Button>
+          <Field label={t("Clips are saved to")} hint={r.output_dir}>
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => api.openFolder(r.output_dir).catch(() => {})}>
+                {t("Open")}
+              </Button>
+              <Button
+                size="sm"
+                onClick={async () => {
+                  const dir = await open({ directory: true, defaultPath: r.output_dir });
+                  if (typeof dir === "string") update((s) => ({ ...s, render: { ...s.render, output_dir: dir } }));
+                }}
+              >
+                {t("Change")}
+              </Button>
+            </div>
+          </Field>
+          <Field label={t("Editor videos (montages, trims) are saved to")} hint={editsDir}>
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => api.openFolder(editsDir).catch(() => {})}>
+                {t("Open")}
+              </Button>
+              <Button
+                size="sm"
+                onClick={async () => {
+                  const dir = await open({ directory: true, defaultPath: editsDir });
+                  if (typeof dir === "string") update((s) => ({ ...s, render: { ...s.render, edits_dir: dir } }));
+                }}
+              >
+                {t("Change")}
+              </Button>
+            </div>
           </Field>
           <Field label={t("Encoder")}>
             <Select

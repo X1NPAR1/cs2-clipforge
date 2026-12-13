@@ -15,6 +15,7 @@ import {
   Plus,
   Sparkles,
   Square,
+  GripVertical,
   Trash2,
   Wand2,
   X,
@@ -22,6 +23,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../app/store";
 import { Button, ErrorBanner, IconButton, Progress, Select, Switch, Tag } from "../../components/ui";
+import { fmtClock, PlayerButton, SeekBar } from "../../components/VideoPlayer";
 import { formatDuration, mapName, tagLabel } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { api, errorMessage } from "../../lib/ipc";
@@ -85,6 +87,85 @@ export const QUALITIES = [
   ["256x144", "144p"],
   ["1080x1920", "1080×1920 (9:16 Shorts/TikTok)"],
 ] as const;
+type PresetId = "hype" | "cinematic" | "clean";
+const PRESETS: [PresetId, string, string][] = [
+  ["hype", "Frag movie", "Punchy colour (160 % saturation), flash/zoom cuts, cinematic bars, music up"],
+  ["cinematic", "Cinematic", "Film look, soft crossfades, slower fades, teal & orange"],
+  ["clean", "Clean", "Natural colour, quick cuts, short fades"],
+];
+
+/** Applies a complete, ready-to-export style to the montage. */
+function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip | undefined): Montage {
+  const n = x.items.length;
+  const hasMusic = !!x.music;
+  const multi = (c?: Clip) => !!c && (/^(3K|4K|5K|ACE)$/i.test(c.category) || c.tags.some((tg) => tg.startsWith("clutch_") || tg === "round_ace_part"));
+  const first = x.items[0] && clipOf(x.items[0]);
+  const title = x.intro_text || (first ? `${first.pov_name} — ${mapName(first.map)}` : "");
+  if (id === "hype") {
+    // Rhythm: flash on the hit, zoom punch, smooth slide, dip to black; the last cut always dips.
+    const rhythm: [string, number][] = [
+      ["fadewhite", 0.22],
+      ["zoomin", 0.35],
+      ["smoothleft", 0.4],
+      ["fadeblack", 0.45],
+    ];
+    return {
+      ...x,
+      look: "none",
+      saturation: 1.6,
+      contrast: 1.18,
+      brightness: 0.02,
+      temperature: 6,
+      letterbox: true,
+      fade_in_s: 0.8,
+      fade_out_s: 2.5,
+      intro_text: title,
+      music_volume: hasMusic ? 1 : x.music_volume,
+      game_volume: hasMusic ? 0.45 : 1,
+      music_fade_in_s: 1.5,
+      music_fade_out_s: 3,
+      items: x.items.map((it, i) => {
+        const [tr, d] = i === 0 ? ["cut", 0.4] : i === n - 1 && n > 2 ? ["fadeblack", 0.6] : rhythm[(i - 1) % rhythm.length];
+        // Big moments get a touch of slow motion, everything else plays at full speed.
+        return { ...it, transition: tr, transition_s: d, speed: multi(clipOf(it)) ? 0.75 : 1 };
+      }),
+    };
+  }
+  if (id === "cinematic") {
+    return {
+      ...x,
+      look: "teal_orange",
+      saturation: 1.1,
+      contrast: 1.08,
+      brightness: 0,
+      temperature: -8,
+      letterbox: true,
+      fade_in_s: 1.5,
+      fade_out_s: 3,
+      intro_text: title,
+      music_volume: hasMusic ? 0.9 : x.music_volume,
+      game_volume: hasMusic ? 0.5 : 1,
+      music_fade_in_s: 2.5,
+      music_fade_out_s: 4,
+      items: x.items.map((it, i) => ({ ...it, transition: i === 0 ? "cut" : i % 2 ? "fade" : "dissolve", transition_s: 0.8, speed: 1 })),
+    };
+  }
+  return {
+    ...x,
+    look: "none",
+    saturation: 1.15,
+    contrast: 1.05,
+    brightness: 0,
+    temperature: 0,
+    letterbox: false,
+    fade_in_s: 0.3,
+    fade_out_s: 1,
+    music_fade_in_s: 0.5,
+    music_fade_out_s: 1.5,
+    items: x.items.map((it, i) => ({ ...it, transition: i === 0 ? "cut" : "fade", transition_s: 0.25, speed: 1 })),
+  };
+}
+
 export const FPS_OPTIONS = ["30", "60", "120", "144", "165", "240"] as const;
 const DRAFT_KEY = "clipforge.montage.v1";
 
@@ -129,6 +210,50 @@ function totalLength(m: Montage): number {
     const ov = it.transition === "cut" ? 0 : Math.min(Math.max(it.transition_s, 0.1), 2, Math.min(itemLen(m.items[i - 1]), len) / 2);
     return acc + len - ov;
   }, 0);
+}
+
+const overlapOf = (items: MontageItem[], i: number) =>
+  i === 0 || items[i].transition === "cut" ? 0 : Math.min(Math.max(items[i].transition_s, 0.1), 2, Math.min(itemLen(items[i - 1]), itemLen(items[i])) / 2);
+
+/** Start of every item on the montage timeline (transitions overlap neighbours). */
+function startsOf(items: MontageItem[]): number[] {
+  const out: number[] = [];
+  items.forEach((_, i) => out.push(i === 0 ? 0 : out[i - 1] + itemLen(items[i - 1]) - overlapOf(items, i)));
+  return out;
+}
+
+/** Which item is on screen at montage time `t` (switches in the middle of a transition). */
+function itemAt(items: MontageItem[], starts: number[], t: number): number {
+  let idx = 0;
+  for (let i = 1; i < items.length; i++) if (t >= starts[i] + overlapOf(items, i) / 2) idx = i;
+  return idx;
+}
+
+/** Fade envelope 0…1 for a fade-in of `fi` s and a fade-out of `fo` s over `total` s. */
+function envelope(t: number, total: number, fi: number, fo: number) {
+  let g = 1;
+  if (fi > 0 && t < fi) g = Math.min(g, t / fi);
+  if (fo > 0 && t > total - fo) g = Math.min(g, Math.max(0, (total - t) / fo));
+  return Math.max(0, Math.min(1, g));
+}
+
+/** Overlay colour/opacity that imitates the transitions and fades in the live preview. */
+function overlayAt(m: Montage, items: MontageItem[], starts: number[], t: number, total: number): { color: string; a: number } {
+  const fi = Math.min(m.fade_in_s, total / 3);
+  const fo = Math.min(m.fade_out_s, total / 3);
+  let black = 1 - envelope(t, total, fi, fo);
+  let white = 0;
+  for (let i = 1; i < items.length; i++) {
+    const ov = overlapOf(items, i);
+    if (!ov) continue;
+    const mid = starts[i] + ov / 2;
+    const k = Math.max(0, 1 - Math.abs(t - mid) / (ov / 2));
+    if (!k) continue;
+    if (items[i].transition === "fadewhite") white = Math.max(white, k);
+    else if (items[i].transition === "fadeblack") black = Math.max(black, k);
+    else black = Math.max(black, k * 0.35);
+  }
+  return white > black ? { color: "#fff", a: white } : { color: "#000", a: black };
 }
 
 /** "2:31" or "151" → seconds; null when empty/invalid. */
@@ -201,9 +326,13 @@ export function MontageEditor() {
   const [exporting, setExporting] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Clip | null>(null);
-  const [previewing, setPreviewing] = useState<number | null>(null);
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [pos, setPos] = useState(0);
+  const [drag, setDrag] = useState<{ from: number; to: number; x: number; moved: boolean } | null>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const audio = useRef<HTMLAudioElement>(null);
+  const clock = useRef({ t: 0, at: 0 });
+  const tiles = useRef<(HTMLDivElement | null)[]>([]);
 
   // Drop items whose clip was deleted from the library.
   const items = m.items.filter((i) => byId.has(i.clip_id));
@@ -243,44 +372,121 @@ export function MontageEditor() {
   const selClip = selected ? byId.get(selected.clip_id) : undefined;
   const total = totalLength({ ...m, items });
 
-  // Preview: plays the selected item between its in/out points at its speed, or the whole
-  // timeline in sequence (cuts only — transitions are rendered on export).
-  const playItem = (i: number) => {
+  const starts = useMemo(() => startsOf(items), [items]);
+  const cur = items.length ? itemAt(items, starts, Math.min(pos, total)) : -1;
+  const overlay = items.length ? overlayAt(m, items, starts, pos, total) : { color: "#000", a: 0 };
+  const musicUrl = m.music ? convertFileSrc(m.music) : undefined;
+
+  /** Puts the video (and music) at montage time `t`. */
+  const sync = (t: number, force = false) => {
+    const v = video.current;
+    const i = itemAt(items, starts, t);
     const it = items[i];
     const c = it && byId.get(it.clip_id);
-    const v = video.current;
-    if (!it || !c || !v) return setPreviewing(null);
-    setSel(i);
-    setPreviewing(i);
+    if (!v || !it || !c) return;
+    const want = Math.min(it.out_s, it.in_s + Math.max(0, t - starts[i]) * it.speed);
     const src = convertFileSrc(c.path);
-    const start = () => {
-      v.currentTime = it.in_s;
-      v.playbackRate = it.speed;
-      v.play().catch(() => {});
-    };
-    if (v.src !== src) {
-      v.src = src;
-      v.onloadedmetadata = start;
-    } else start();
-  };
-  const stop = () => {
-    video.current?.pause();
-    setPreviewing(null);
+    if (v.dataset.clip !== `${i}:${c.id}`) {
+      v.dataset.clip = `${i}:${c.id}`;
+      if (v.getAttribute("src") !== src) v.src = src;
+      force = true;
+    }
+    v.playbackRate = it.speed;
+    if (force || Math.abs(v.currentTime - want) > 0.3) {
+      if (v.readyState >= 1) v.currentTime = want;
+      else v.onloadedmetadata = () => ((v.currentTime = want), (v.onloadedmetadata = null));
+    }
+    const g = envelope(t, total, Math.min(m.fade_in_s, total / 3), Math.min(m.fade_out_s, total / 3));
+    v.volume = Math.max(0, Math.min(1, m.game_volume * g));
+    const a = audio.current;
+    if (a && m.music) {
+      const range = m.music_end_s !== null ? m.music_end_s - m.music_start_s : Infinity;
+      const mlen = Math.min(range, total);
+      const mg = t >= mlen ? 0 : envelope(t, mlen, Math.min(m.music_fade_in_s, mlen / 2), Math.min(m.music_fade_out_s, mlen / 2));
+      a.volume = Math.max(0, Math.min(1, m.music_volume * mg));
+      const mt = m.music_start_s + t;
+      if (force || Math.abs(a.currentTime - mt) > 0.3) a.currentTime = mt;
+    }
   };
 
-  const fragPreset = () =>
-    setM((x) => ({
-      ...x,
-      look: "cinematic",
-      letterbox: true,
-      fade_in_s: 1,
-      fade_out_s: 2,
-      music_volume: x.music ? 0.9 : x.music_volume,
-      game_volume: x.music ? 0.55 : 1,
-      items: x.items.map((it, i) => ({ ...it, transition: i === 0 ? "cut" : ["fadeblack", "zoomin", "fadewhite", "smoothleft"][i % 4], transition_s: i % 4 === 2 ? 0.25 : 0.5 })),
-    }));
+  const seekTo = (t: number) => {
+    const x = Math.max(0, Math.min(total, t));
+    clock.current = { t: x, at: performance.now() };
+    setPos(x);
+    sync(x, true);
+  };
+  const play = () => {
+    if (!items.length) return;
+    const from = pos >= total - 0.05 ? 0 : pos;
+    clock.current = { t: from, at: performance.now() };
+    sync(from, true);
+    video.current?.play().catch(() => {});
+    if (m.music) audio.current?.play().catch(() => {});
+    setPlaying(true);
+  };
+  const pause = () => {
+    video.current?.pause();
+    audio.current?.pause();
+    setPlaying(false);
+  };
+  // Drives the preview from one clock so video, music, fades and transitions stay in sync.
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const t = clock.current.t + (performance.now() - clock.current.at) / 1000;
+      if (t >= total) {
+        setPos(total);
+        pause();
+        return;
+      }
+      setPos(t);
+      sync(t);
+      const v = video.current;
+      if (v?.paused && v.readyState >= 2) v.play().catch(() => {});
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, total, starts, m]);
+  // Show the selected clip's first frame when not playing.
+  useEffect(() => {
+    if (!playing && items.length) sync(Math.min(pos, total), true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length, m.items]);
+
+  const jumpTo = (i: number) => {
+    setSel(i);
+    seekTo(starts[i] ?? 0);
+  };
+
+  // Pointer-based reordering (HTML drag & drop is taken by the window's file drop).
+  const dropIndex = (x: number) => {
+    let to = 0;
+    tiles.current.forEach((el, j) => {
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (x > r.left + r.width / 2) to = j + 1;
+    });
+    return to;
+  };
+  const endDrag = () => {
+    if (drag && !drag.moved) jumpTo(drag.from);
+    if (drag?.moved) {
+      const to = drag.to > drag.from ? drag.to - 1 : drag.to;
+      if (to !== drag.from) {
+        move(drag.from, to);
+        setSel(to);
+      }
+    }
+    setDrag(null);
+  };
+
+  const preset = (id: PresetId) => setM((x) => applyPreset(x, id, (it) => byId.get(it.clip_id)));
 
   async function exportMontage() {
+    pause();
     setError(null);
     setDone(null);
     setExporting(0);
@@ -332,23 +538,29 @@ export function MontageEditor() {
 
       {/* Preview + timeline */}
       <div className="flex min-h-0 flex-col gap-3">
-        <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-black">
+        <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden rounded-xl border border-line bg-black [container-type:size]">
+          {/* 16:9 stage, so bars, title and fades sit on the picture like in the export. */}
+          <div className="relative aspect-video" style={{ width: "min(100cqw, 100cqh * 16 / 9)" }}>
           <video
             ref={video}
+            playsInline
+            onClick={() => (playing ? pause() : play())}
             className="size-full object-contain"
             // Approximate the colour grade live; the export uses the exact FFmpeg filters.
             style={{
               filter: `saturate(${m.saturation}) contrast(${m.contrast}) brightness(${1 + m.brightness}) sepia(${Math.max(0, m.temperature) / 250}) hue-rotate(${Math.min(0, m.temperature) / 8}deg)`,
             }}
-            onTimeUpdate={(e) => {
-              if (previewing === null) return;
-              const it = items[previewing];
-              if (it && e.currentTarget.currentTime >= it.out_s) {
-                if (previewing + 1 < items.length && sel === previewing) playItem(previewing + 1);
-                else stop();
-              }
-            }}
           />
+          {musicUrl && <audio ref={audio} src={musicUrl} preload="auto" />}
+          <div className="pointer-events-none absolute inset-0" style={{ background: overlay.color, opacity: overlay.a }} />
+          {m.intro_text.trim() && items.length > 0 && pos < 3.2 && (
+            <div
+              className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center text-[clamp(18px,4vw,44px)] font-bold text-white [text-shadow:0_2px_8px_rgba(0,0,0,.8)]"
+              style={{ opacity: pos < 0.4 ? pos / 0.4 : pos < 2.6 ? 1 : Math.max(0, (3.2 - pos) / 0.6) }}
+            >
+              {m.intro_text}
+            </div>
+          )}
           {items.length === 0 && (
             <div className="absolute inset-0 grid place-items-center text-center">
               <div>
@@ -363,30 +575,62 @@ export function MontageEditor() {
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[11%] bg-black" />
             </>
           )}
+          </div>
+          {items.length > 0 && (
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pt-8 pb-1.5">
+              <SeekBar value={pos} duration={total} onSeek={(t) => (seekTo(t), setSel(itemAt(items, starts, t)))} markers={starts.slice(1)} />
+              <div className="flex items-center gap-1 text-white">
+                <PlayerButton label={playing ? t("Pause") : t("Play")} onClick={() => (playing ? pause() : play())}>
+                  {playing ? <Pause className="size-4.5" fill="currentColor" /> : <Play className="size-4.5" fill="currentColor" />}
+                </PlayerButton>
+                <PlayerButton label={t("Previous clip")} onClick={() => jumpTo(Math.max(0, cur - (pos - starts[cur] > 1 ? 0 : 1)))}>
+                  <ArrowLeft className="size-4" />
+                </PlayerButton>
+                <PlayerButton label={t("Next clip")} onClick={() => cur + 1 < items.length && jumpTo(cur + 1)}>
+                  <ArrowRight className="size-4" />
+                </PlayerButton>
+                <span className="tabular ml-1 text-[12px] text-white/90">
+                  {fmtClock(pos)} / {fmtClock(total)}
+                </span>
+                <span className="ml-2 truncate text-[11px] text-white/60">
+                  {cur >= 0 && `${t("Clip")} ${cur + 1}/${items.length} · ${byId.get(items[cur].clip_id)?.pov_name ?? ""}`}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" icon={previewing !== null ? Pause : Play} disabled={!items.length} onClick={() => (previewing !== null ? stop() : playItem(sel ?? 0))}>
-            {previewing !== null ? t("Stop") : t("Preview")}
-          </Button>
           <span className="tabular text-[12px] text-muted">
             {items.length} {t("clips")} · {formatDuration(total)}
           </span>
+          <span className="text-[11px] text-faint">{t("Preview approximates transitions; the export renders them exactly.")}</span>
           <span className="flex-1" />
-          <Button size="sm" variant="ghost" icon={Wand2} disabled={!items.length} onClick={fragPreset}>
+          <Button size="sm" variant="primary" icon={Wand2} disabled={!items.length} onClick={() => preset("hype")}>
             {t("Frag movie preset")}
           </Button>
-          <Button size="sm" variant="ghost" icon={X} disabled={!items.length} onClick={() => (setM(blank()), setSel(null))}>
+          <Button size="sm" variant="ghost" icon={X} disabled={!items.length} onClick={() => (pause(), setM(blank()), setSel(null), setPos(0))}>
             {t("Clear")}
           </Button>
         </div>
         {/* Timeline */}
         <div className="overflow-x-auto rounded-xl border border-line bg-s1 p-3">
-          <div className="flex min-h-[92px] items-stretch gap-0">
+          <div
+            className={clsx("flex min-h-[92px] items-stretch gap-0", drag?.moved && "cursor-grabbing select-none")}
+            onPointerMove={(e) => {
+              if (!drag) return;
+              const moved = drag.moved || Math.abs(e.clientX - drag.x) > 6;
+              setDrag({ ...drag, moved, to: dropIndex(e.clientX) });
+            }}
+            onPointerUp={endDrag}
+            onPointerCancel={() => setDrag(null)}
+          >
             {items.map((it, i) => {
               const c = byId.get(it.clip_id)!;
               const w = Math.max(90, Math.min(260, itemLen(it) * 18));
               return (
-                <div key={`${it.clip_id}-${i}`} className="flex items-stretch">
+                <div key={`${it.clip_id}-${i}`} className="relative flex items-stretch">
+                  {drag?.moved && drag.to === i && drag.from !== i && drag.from !== i - 1 && <div className="absolute inset-y-0 -left-1 z-10 w-1 rounded bg-accent" />}
+                  {drag?.moved && i === items.length - 1 && drag.to === items.length && drag.from !== i && <div className="absolute inset-y-0 -right-1 z-10 w-1 rounded bg-accent" />}
                   {i > 0 && (
                     <button
                       title={t(TRANSITION_LABEL[it.transition])}
@@ -397,18 +641,23 @@ export function MontageEditor() {
                     </button>
                   )}
                   <div
-                    draggable
-                    onDragStart={() => setDragFrom(i)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => (dragFrom !== null && move(dragFrom, i), setDragFrom(null), setSel(i))}
-                    onClick={() => setSel(i)}
+                    ref={(el) => {
+                      tiles.current[i] = el;
+                    }}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.currentTarget.parentElement?.parentElement?.setPointerCapture(e.pointerId);
+                      setDrag({ from: i, to: i, x: e.clientX, moved: false });
+                    }}
                     style={{ width: w }}
                     className={clsx(
-                      "relative shrink-0 cursor-pointer overflow-hidden rounded-lg border-2 bg-black",
+                      "relative shrink-0 cursor-grab touch-none overflow-hidden rounded-lg border-2 bg-black",
                       sel === i ? "border-accent" : "border-transparent hover:border-line",
-                      previewing === i && "ring-2 ring-success",
+                      cur === i && "ring-2 ring-success",
+                      drag?.moved && drag.from === i && "opacity-40",
                     )}
                   >
+                    <GripVertical className="absolute top-1 right-1 z-[1] size-3.5 text-white/70" />
                     {c.thumbnail && <img src={convertFileSrc(c.thumbnail)} alt="" draggable={false} className="absolute inset-0 size-full object-cover opacity-80" />}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 to-transparent" />
                     <div className="relative flex h-full flex-col justify-end p-1.5 text-white">
@@ -509,6 +758,19 @@ export function MontageEditor() {
           </Section>
 
           <Section title={t("Style")} icon={Sparkles}>
+            <div className="grid gap-1.5">
+              {PRESETS.map(([id, label, hint]) => (
+                <button
+                  key={id}
+                  disabled={!items.length}
+                  onClick={() => preset(id)}
+                  className="rounded-lg border border-line bg-s2 px-2.5 py-2 text-left hover:border-accent disabled:opacity-50"
+                >
+                  <span className="block text-[12px] font-semibold">{t(label)}</span>
+                  <span className="block text-[11px] text-muted">{t(hint)}</span>
+                </button>
+              ))}
+            </div>
             <Field label={t("Color look")}>
               <Select label={t("Color look")} className="w-40" value={m.look} onChange={(look) => set({ look })} options={LOOKS.map(([v, l]) => ({ value: v, label: t(l) }))} />
             </Field>
@@ -566,9 +828,14 @@ export function MontageEditor() {
         <div className="space-y-2 border-t border-line p-4">
           {error && <ErrorBanner message={error} />}
           {done && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-[12px]">
-              <span className="truncate">{t("Saved to Clip Library")}</span>
-              <Button size="sm" icon={FolderOpen} onClick={() => api.revealClip(done.id)}>{t("Show in folder")}</Button>
+            <div className="space-y-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-[12px]">
+              <p className="font-medium text-success">{t("Export finished")}</p>
+              <p className="truncate text-muted" title={done.path}>
+                {done.path}
+              </p>
+              <Button size="sm" variant="primary" icon={FolderOpen} className="w-full" onClick={() => api.revealClip(done.id).catch((e) => setError(errorMessage(e)))}>
+                {t("Go to video")}
+              </Button>
             </div>
           )}
           {exporting !== null ? (

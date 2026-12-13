@@ -44,6 +44,7 @@ export const api = {
   deleteClips: (ids: string[]) => invoke<void>("delete_clips", { ids }),
   trimClip: (id: string, startS: number, endS: number) => invoke<Clip>("trim_clip", { id, startS, endS }),
   revealClip: (id: string) => invoke<void>("reveal_clip", { id }),
+  openFolder: (path: string) => invoke<void>("open_folder", { path }),
   installTools: () => invoke<void>("install_tools"),
   renderMontage: (montage: Montage) => invoke<Clip>("render_montage", { montage }),
   cancelMontage: () => invoke<void>("cancel_montage"),

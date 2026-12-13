@@ -198,7 +198,7 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
         return Err(AppError::user("The music file could not be found."));
     }
     let font = ["C:/Windows/Fonts/bahnschrift.ttf", "C:/Windows/Fonts/arialbd.ttf"].iter().map(std::path::PathBuf::from).find(|p| p.is_file());
-    let dir = std::path::PathBuf::from(state.settings()?.render.output_dir).join("Montages");
+    let dir = state.settings()?.render.edits_dir();
     std::fs::create_dir_all(&dir)?;
     let stem = clipforge_domain::naming::sanitize(if montage.title.trim().is_empty() { "Montage" } else { montage.title.trim() });
     let out = dir.join(format!("{stem}_{}.mp4", chrono::Local::now().format("%Y%m%d-%H%M%S")));
@@ -434,10 +434,27 @@ async fn trim_clip(app: AppHandle, id: String, start_s: f64, end_s: f64) -> Cmd<
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<AppState>();
         let ffmpeg = env::find_ffmpeg(&st.roots()).ok_or_else(|| AppError::user("FFmpeg is not installed."))?;
-        clips::trim(&st.db, &ffmpeg, &id, start_s, end_s)
+        let dir = st.settings()?.render.edits_dir();
+        clips::trim(&st.db, &ffmpeg, &id, start_s, end_s, &dir)
     })
     .await
     .map_err(|e| AppError::user(e.to_string()))?
+}
+
+/// Opens a folder (created if missing) in Explorer. Only absolute directories are accepted.
+#[tauri::command]
+fn open_folder(path: String) -> Cmd<()> {
+    let p = PathBuf::from(path.trim());
+    if !p.is_absolute() {
+        return Err(AppError::user("Not a folder."));
+    }
+    std::fs::create_dir_all(&p)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe").raw_arg(format!("\"{}\"", p.display().to_string().replace('/', "\\"))).spawn()?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -520,6 +537,7 @@ pub fn run() {
             rename_clip,
             delete_clips,
             trim_clip,
+            open_folder,
             reveal_clip
         ])
         .run(tauri::generate_context!())
