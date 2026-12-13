@@ -76,7 +76,7 @@ function Sidebar() {
           <span className="font-medium">{env ? t("Steam linked") : t("Not connected")}</span>
         </div>
         <button onClick={() => go("integrations")} className="mt-1 text-[11px] text-muted hover:text-fg">
-          {env ? t("Manage integrations") : "Connect Steam / FACEIT"}
+          {env ? t("Manage integrations") : t("Connect Steam / FACEIT")}
         </button>
       </div>
       <p className="px-5 pb-4 text-[11px] text-faint">v{__APP_VERSION__}</p>
