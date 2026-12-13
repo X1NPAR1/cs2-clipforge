@@ -527,4 +527,9 @@ export const tr: Record<string, string> = {
   "Bar style": "Şerit tipi",
   "Wide frame (default)": "Geniş kare (varsayılan)",
   "16:9 with black bars": "16:9 + siyah şerit",
+  "{n} selected": "{n} seçili",
+  "Clear selection": "Seçimi temizle",
+  "Delete all clips": "Tüm klipleri sil",
+  "Move all {n} clips to Recycle Bin": "{n} klibin tümünü geri dönüşüm kutusuna taşı",
+  "Ctrl + click to select, Shift + click for a range": "Seçmek için Ctrl + tık, aralık için Shift + tık",
 };
