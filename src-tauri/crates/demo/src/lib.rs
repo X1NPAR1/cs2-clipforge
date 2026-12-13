@@ -50,7 +50,7 @@ pub struct ParsedDemo {
     pub version: u32,
 }
 
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 /// Port of the parser abstraction so the app never depends on parser types.
 pub trait DemoParser {
@@ -414,6 +414,8 @@ fn read_slots(
     let user = ints(col("user_id"));
     let clans: Vec<Option<String>> = match col("team_clan_name") {
         Some(VarVec::String(v)) => v,
+        // Repeated strings come back dictionary-encoded.
+        Some(VarVec::StrDict(d)) => d.codes.iter().map(|c| d.values.get(*c as usize).cloned()).collect(),
         _ => vec![],
     };
     Some(
@@ -470,5 +472,18 @@ mod tests {
         let p = std::env::temp_dir().join("clipforge-not-a-demo.dem");
         std::fs::write(&p, b"hello world").unwrap();
         assert!(matches!(check_magic(&p), Err(DemoError::NotCs2)));
+    }
+}
+
+#[cfg(test)]
+mod clan_debug {
+    /// `DEMO=<path> cargo test -p clipforge-demo -- --ignored print_clans`
+    #[test]
+    #[ignore]
+    fn print_clans() {
+        use super::*;
+        let p = std::path::PathBuf::from(std::env::var("DEMO").unwrap());
+        let d = DemoParser2.parse(&p).unwrap();
+        eprintln!("TEAMS {} | {}", d.team_a, d.team_b);
     }
 }

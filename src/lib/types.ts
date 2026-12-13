@@ -266,6 +266,10 @@ export interface Montage {
   height: number;
   fps: number;
   slowmo_speed: number;
+  scoreboards: string[];
+  /** UI only: show the boards (paths are filled at export). */
+  scoreboard_on?: boolean;
+  scoreboard_s: number;
 }
 
 export interface FaceitMatch {
@@ -312,4 +316,26 @@ export interface SteamHistory {
   steam_id: string | null;
   matches: SteamMatch[];
   continue_token: string | null;
+}
+
+export interface AiProvider {
+  id: string;
+  name: string;
+  key_url: string;
+  has_key: boolean;
+  models: string[];
+}
+
+export interface AiConfig {
+  /** "auto" or a provider id. */
+  provider: string;
+  model: string;
+  footer: string;
+}
+
+export interface AiSuggestion {
+  title: string;
+  description: string;
+  provider: string;
+  model: string;
 }

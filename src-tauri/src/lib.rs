@@ -1,3 +1,4 @@
+mod ai;
 mod avatars;
 mod clips;
 mod crosshair;
@@ -178,6 +179,10 @@ fn open_steam_profile(steamid: String) -> Cmd<()> {
 #[tauri::command]
 async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: montage::Montage) -> Cmd<jobs::Clip> {
     montage::validate(&montage).map_err(AppError::user)?;
+    let board_dir = state.temp_dir.join("scoreboards");
+    if montage.scoreboards.iter().any(|b| !std::path::Path::new(b).starts_with(&board_dir) || !std::path::Path::new(b).is_file()) {
+        return Err(AppError::user("Scoreboard image is missing; export again."));
+    }
     let ffmpeg = env::find_ffmpeg(&state.roots()).ok_or_else(|| AppError::user("FFmpeg is not installed. Open Settings → CS2 & tools and click Install tools."))?;
     let mut inputs = vec![];
     let mut first_map = String::new();
@@ -242,6 +247,37 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
 #[tauri::command]
 fn cancel_montage() {
     montage::cancel();
+}
+
+#[tauri::command]
+fn ai_providers() -> Vec<ai::ProviderInfo> {
+    ai::providers()
+}
+
+#[tauri::command]
+fn ai_set_key(provider: String, key: String) -> Cmd<()> {
+    ai::set_key(&provider, &key)
+}
+
+#[tauri::command]
+async fn ai_list_models(provider: String) -> Cmd<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || ai::list_models(&provider)).await.map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+fn ai_get_config(state: State<AppState>) -> ai::AiConfig {
+    ai::load_config(&state.app_data)
+}
+
+#[tauri::command]
+fn ai_set_config(state: State<AppState>, config: ai::AiConfig) -> Cmd<()> {
+    ai::save_config(&state.app_data, &config)
+}
+
+#[tauri::command]
+async fn ai_suggest(state: State<'_, AppState>, prompt: String) -> Cmd<ai::Suggestion> {
+    let dir = state.app_data.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::suggest(&dir, &prompt)).await.map_err(|e| AppError::user(e.to_string()))?
 }
 
 #[tauri::command]
@@ -358,6 +394,22 @@ async fn steam_logout(app: AppHandle) -> Cmd<()> {
         let _ = w.delete_cookie(c);
     }
     Ok(())
+}
+
+/// Stores a scoreboard image rendered by the UI (PNG data URL) for the next montage export.
+#[tauri::command]
+fn save_scoreboard(state: State<AppState>, data_url: String) -> Cmd<String> {
+    use base64::Engine;
+    let b64 = data_url.strip_prefix("data:image/png;base64,").ok_or_else(|| AppError::user("Scoreboard must be a PNG."))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| AppError::user(e.to_string()))?;
+    if bytes.len() > 20 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG") {
+        return Err(AppError::user("Scoreboard image is invalid."));
+    }
+    let dir = state.temp_dir.join("scoreboards");
+    std::fs::create_dir_all(&dir)?;
+    let out = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
+    std::fs::write(&out, bytes)?;
+    Ok(out.display().to_string())
 }
 
 #[tauri::command]
@@ -524,11 +576,18 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             map_image,
             match_stats,
+            ai_providers,
+            ai_set_key,
+            ai_list_models,
+            ai_get_config,
+            ai_set_config,
+            ai_suggest,
             faceit_has_key,
             faceit_set_key,
             faceit_profile,
             faceit_download,
             local_demos,
+            save_scoreboard,
             steam_login,
             steam_matches,
             steam_download,

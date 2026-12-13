@@ -29,6 +29,8 @@ import { formatDuration, mapName, tagLabel } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { api, errorMessage } from "../../lib/ipc";
 import type { Clip, Montage, MontageItem } from "../../lib/types";
+import { renderScoreboard } from "./scoreboard";
+import { YoutubeSuggest } from "../ai/YoutubeSuggest";
 
 const TRANSITIONS = [
   "cut",
@@ -198,6 +200,9 @@ const blank = (): Montage => ({
   height: 1080,
   fps: 60,
   slowmo_speed: 0.5,
+  scoreboards: [],
+  scoreboard_on: false,
+  scoreboard_s: 5,
 });
 
 function loadDraft(): Montage {
@@ -517,7 +522,45 @@ export function MontageEditor() {
 
   const selected = sel !== null ? items[sel] : undefined;
   const selClip = selected ? byId.get(selected.clip_id) : undefined;
-  const total = totalLength({ ...m, items });
+  const clipsTotal = totalLength({ ...m, items });
+
+  // End-of-montage scoreboards: one per map, in the order the maps appear in the timeline.
+  const matchOrder = useMemo(() => {
+    const ids: string[] = [];
+    for (const it of items) {
+      const id = byId.get(it.clip_id)?.match_id;
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  }, [items, byId]);
+  const [boards, setBoards] = useState<string[]>([]);
+  const matchKey = matchOrder.join(",");
+  useEffect(() => {
+    if (!m.scoreboard_on || !matchOrder.length) return setBoards([]);
+    let live = true;
+    (async () => {
+      const out: string[] = [];
+      for (const id of matchOrder) {
+        try {
+          const [detail, stats] = await Promise.all([api.getMatch(id), api.matchStats(id)]);
+          // Highlight the player whose POV appears most in this map's clips.
+          const names = items.map((it) => byId.get(it.clip_id)).filter((c) => c?.match_id === id && c.pov === "user").map((c) => c!.pov_name);
+          const top = names.sort((a, b) => names.filter((n) => n === b).length - names.filter((n) => n === a).length)[0] ?? null;
+          out.push(renderScoreboard(detail, stats, top));
+        } catch {
+          /* match removed from the library: no board for it */
+        }
+      }
+      if (live) setBoards(out);
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.scoreboard_on, matchKey]);
+  const boardStep = m.scoreboard_s - 0.6;
+  const total = clipsTotal + (m.scoreboard_on ? boards.length * boardStep : 0);
+  const boardIdx = m.scoreboard_on && boards.length && pos > clipsTotal - 0.3 ? Math.min(boards.length - 1, Math.floor(Math.max(0, pos - clipsTotal) / boardStep)) : -1;
 
   const starts = useMemo(() => startsOf(items), [items]);
   const cur = items.length ? itemAt(items, starts, Math.min(pos, total)) : -1;
@@ -588,9 +631,11 @@ export function MontageEditor() {
         return;
       }
       setPos(t);
-      sync(t);
+      if (t >= clipsTotal) {
+        video.current?.pause();
+      } else sync(t);
       const v = video.current;
-      if (v?.paused && v.readyState >= 2) v.play().catch(() => {});
+      if (t < clipsTotal && v?.paused && v.readyState >= 2) v.play().catch(() => {});
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -638,7 +683,8 @@ export function MontageEditor() {
     setDone(null);
     setExporting(0);
     try {
-      const clip = await api.renderMontage({ ...m, items });
+      const scoreboards = m.scoreboard_on ? await Promise.all(boards.map((b) => api.saveScoreboard(b))) : [];
+      const clip = await api.renderMontage({ ...m, items, scoreboards });
       addClip(clip);
       setDone(clip);
     } catch (e) {
@@ -699,6 +745,7 @@ export function MontageEditor() {
             }}
           />
           {musicUrl && <audio ref={audio} src={musicUrl} preload="auto" />}
+          {boardIdx >= 0 && <img src={boards[boardIdx]} alt={t("Final scoreboard")} className="absolute inset-0 size-full object-contain" />}
           <div className="pointer-events-none absolute inset-0" style={{ background: overlay.color, opacity: overlay.a }} />
           {m.intro_text.trim() && items.length > 0 && pos < 3.2 && (
             <div
@@ -1024,6 +1071,20 @@ export function MontageEditor() {
             <Field label={t("Slow-motion speed")}>
               <Select label={t("Slow-motion speed")} className="w-24" value={String(m.slowmo_speed ?? 0.5)} onChange={(v) => set({ slowmo_speed: Number(v) })} options={["0.25", "0.5", "0.75"].map((v) => ({ value: v, label: `${v}×` }))} />
             </Field>
+            <Field label={t("Final scoreboard after the clips")}>
+              <Switch label={t("Final scoreboard after the clips")} checked={!!m.scoreboard_on} onChange={(v) => set({ scoreboard_on: v })} />
+            </Field>
+            {m.scoreboard_on && (
+              <>
+                <Slider label={t("Each scoreboard stays")} min={3} max={10} step={0.5} value={m.scoreboard_s} fmt={(v) => `${v}s`} onChange={(v) => set({ scoreboard_s: v })} />
+                <p className="text-[11px] text-muted">
+                  {matchOrder.length
+                    ? t("{n} map(s) in timeline order: {maps}", { n: matchOrder.length, maps: matchOrder.map((id) => mapName(items.map((it) => byId.get(it.clip_id)).find((c) => c?.match_id === id)?.map ?? "")).join(" → ") })
+                    : t("Add clips from imported matches to show their scoreboards.")}
+                </p>
+                {boards[0] && <img src={boards[0]} alt="" className="w-full rounded-md border border-line" />}
+              </>
+            )}
             <Field label={t("Cinematic bars")}>
               <Switch label={t("Cinematic bars")} checked={m.letterbox} onChange={(letterbox) => set({ letterbox })} />
             </Field>
@@ -1064,6 +1125,10 @@ export function MontageEditor() {
               />
               <Select label="FPS" value={String(m.fps)} onChange={(v) => set({ fps: Number(v) })} options={FPS_OPTIONS.map((v) => ({ value: v, label: `${v} fps` }))} />
             </div>
+          </Section>
+
+          <Section title={t("YouTube")} icon={Sparkles}>
+            <YoutubeSuggest items={items} byId={byId} onFileName={(title) => set({ title })} />
           </Section>
         </div>
         <div className="space-y-2 border-t border-line p-4">

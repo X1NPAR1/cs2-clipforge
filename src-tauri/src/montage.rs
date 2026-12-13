@@ -75,7 +75,20 @@ pub struct Montage {
     /// Speed inside kill slow-motion windows.
     #[serde(default = "half")]
     pub slowmo_speed: f64,
+    /// Scoreboard images (one per map, in montage order) shown after the clips.
+    #[serde(default)]
+    pub scoreboards: Vec<String>,
+    /// Seconds each scoreboard stays on screen (3 … 10).
+    #[serde(default = "five")]
+    pub scoreboard_s: f64,
 }
+
+fn five() -> f64 {
+    5.0
+}
+
+/// Crossfade into and between scoreboards.
+const BOARD_FADE_S: f64 = 0.6;
 
 fn half() -> f64 {
     0.5
@@ -126,6 +139,12 @@ pub fn validate(m: &Montage) -> Result<(), String> {
     if !(-100.0..=100.0).contains(&m.temperature) || !(0.0..=2.0).contains(&m.saturation) || !(0.0..=2.0).contains(&m.contrast) || !(-0.3..=0.3).contains(&m.brightness) {
         return Err("Colour adjustments are out of range.".into());
     }
+    if !m.scoreboards.is_empty() && !(3.0..=10.0).contains(&m.scoreboard_s) {
+        return Err("Each scoreboard must stay 3 to 10 seconds.".into());
+    }
+    if m.scoreboards.len() > 10 {
+        return Err("At most 10 scoreboards.".into());
+    }
     if !(0.2..=0.8).contains(&m.slowmo_speed) {
         return Err("Slow-motion speed must be between 0.25× and 0.75×.".into());
     }
@@ -166,7 +185,19 @@ fn drawtext_escape(s: &str) -> String {
 }
 
 /// Output length of each item and of the whole montage after transitions overlap.
+/// Length of the clip part only (before scoreboards).
+pub fn clips_length(m: &Montage) -> f64 {
+    timeline_clips(m).1
+}
+
+/// Item lengths and the full montage length, scoreboards included.
 pub fn timeline(m: &Montage) -> (Vec<f64>, f64) {
+    let (lens, clips) = timeline_clips(m);
+    let boards = m.scoreboards.len() as f64 * (m.scoreboard_s - BOARD_FADE_S);
+    (lens, clips + boards.max(0.0))
+}
+
+fn timeline_clips(m: &Montage) -> (Vec<f64>, f64) {
     let lens: Vec<f64> = m.items.iter().map(|i| crate::media::segments_len(&i.segments(m.slowmo_speed)) / i.speed).collect();
     let mut total = 0.0;
     for (i, l) in lens.iter().enumerate() {
@@ -192,6 +223,9 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     for i in inputs {
         a.extend(["-i".into(), i.path.display().to_string()]);
     }
+    for b in &m.scoreboards {
+        a.extend(["-loop".into(), "1".into(), "-framerate".into(), m.fps.to_string(), "-t".into(), format!("{:.3}", m.scoreboard_s), "-i".into(), b.clone()]);
+    }
     if let Some(mu) = music {
         a.extend(["-ss".into(), format!("{:.3}", m.music_start_s.max(0.0))]);
         if let Some(end) = m.music_end_s {
@@ -203,7 +237,7 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     let (w, h, fps) = (m.width, m.height, m.fps);
     let mut g: Vec<String> = vec![];
     for (i, it) in m.items.iter().enumerate() {
-        let post = format!(",scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p");
+        let post = format!(",scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,settb=AVTB");
         let segs = it.segments(m.slowmo_speed);
         if segs.len() > 1 {
             g.extend(crate::media::ramp_graph(i, &segs, it.speed, inputs[i].has_audio, &post, &format!("v{i}"), &format!("a{i}")));
@@ -263,15 +297,35 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
             (h / 12).max(24)
         ));
     }
+    // Grade, bars and title apply to the gameplay only; scoreboards stay clean.
+    vf.push("settb=AVTB".into());
+    g.push(format!("[{vlab}]{}[vgraded]", vf.join(",")));
+    let (mut vlab, mut alab) = ("vgraded".to_string(), alab);
+    let mut acc = clips_length(m);
+    for (j, _) in m.scoreboards.iter().enumerate() {
+        let bi = inputs.len() + j;
+        let d = BOARD_FADE_S;
+        g.push(format!(
+            "[{bi}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,trim=duration={:.3},setpts=PTS-STARTPTS,settb=AVTB[bv{j}]",
+            m.scoreboard_s
+        ));
+        g.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp:channel_layouts=stereo[ba{j}]", m.scoreboard_s));
+        g.push(format!("[{vlab}][bv{j}]xfade=transition=fade:duration={d:.3}:offset={:.3}[bx{j}]", acc - d));
+        g.push(format!("[{alab}][ba{j}]acrossfade=d={d:.3}:c1=tri:c2=tri[bax{j}]"));
+        acc += m.scoreboard_s - d;
+        vlab = format!("bx{j}");
+        alab = format!("bax{j}");
+    }
     let fi = m.fade_in_s.clamp(0.0, 5.0).min(total / 3.0);
     let fo = m.fade_out_s.clamp(0.0, 5.0).min(total / 3.0);
+    let mut fades: Vec<String> = vec![];
     if fi > 0.0 {
-        vf.push(format!("fade=t=in:st=0:d={fi:.3}"));
+        fades.push(format!("fade=t=in:st=0:d={fi:.3}"));
     }
     if fo > 0.0 {
-        vf.push(format!("fade=t=out:st={:.3}:d={fo:.3}", total - fo));
+        fades.push(format!("fade=t=out:st={:.3}:d={fo:.3}", total - fo));
     }
-    g.push(format!("[{vlab}]{}[vout]", if vf.is_empty() { "null".to_string() } else { vf.join(",") }));
+    g.push(format!("[{vlab}]{}[vout]", if fades.is_empty() { "null".to_string() } else { fades.join(",") }));
 
     let mut af = vec![format!("volume={:.3}", m.game_volume)];
     if fi > 0.0 {
@@ -281,7 +335,7 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         af.push(format!("afade=t=out:st={:.3}:d={fo:.3}", total - fo));
     }
     if music.is_some() {
-        let mi = inputs.len();
+        let mi = inputs.len() + m.scoreboards.len();
         g.push(format!("[{alab}]{}[game]", af.join(",")));
         // The chosen range may be shorter than the montage; then the music simply ends (faded).
         let music_len = m.music_end_s.map(|e| (e - m.music_start_s).max(0.0)).unwrap_or(f64::MAX).min(total);
@@ -348,6 +402,8 @@ mod tests {
             height: 1080,
             fps: 60,
             slowmo_speed: 0.5,
+            scoreboards: vec![],
+            scoreboard_s: 5.0,
         }
     }
 
@@ -400,6 +456,25 @@ mod tests {
         let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true }], None, None, Path::new("o.mp4"));
         let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(g.contains("[0:v]split=3") && g.contains("concat=n=3:v=1:a=1[v0][a0]"));
+    }
+
+    #[test]
+    fn scoreboards_follow_the_clips_and_shift_the_music_input() {
+        let mut m = montage(vec![item("cut", 1.0), item("fade", 1.0)]);
+        m.scoreboards = vec!["s1.png".into(), "s2.png".into()];
+        m.scoreboard_s = 4.0;
+        let (_, total) = timeline(&m);
+        let clips = clips_length(&m);
+        assert!((total - (clips + 2.0 * (4.0 - BOARD_FADE_S))).abs() < 1e-9);
+        let inputs = [Input { path: "a.mp4".into(), has_audio: true }, Input { path: "b.mp4".into(), has_audio: true }];
+        let a = ffmpeg_args(&m, &inputs, Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
+        assert!(a.windows(2).any(|w| w == ["-i", "s1.png"]));
+        let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(g.contains("[2:v]scale") && g.contains("[3:v]scale"), "boards are inputs 2 and 3");
+        assert!(g.contains("[4:a]"), "music comes after the boards");
+        assert!(g.contains(&format!("offset={:.3}", clips - BOARD_FADE_S)));
+        m.scoreboard_s = 12.0;
+        assert!(validate(&m).is_err());
     }
 
     #[test]
@@ -479,6 +554,8 @@ mod render_check {
         m.fade_out_s = 2.0;
         m.music_fade_in_s = 2.0;
         m.music_fade_out_s = 3.0;
+        m.scoreboards = vec![d.join("s.png").display().to_string()];
+        m.scoreboard_s = 4.0;
         let inputs = [Input { path: d.join("a.mp4"), has_audio: true }, Input { path: d.join("b.mp4"), has_audio: true }];
         for a in ffmpeg_args(&m, &inputs, Some(&d.join("m.wav")), None, &d.join("out.mp4")) {
             println!("ARG\t{a}");
@@ -493,7 +570,7 @@ mod tests_support {
         Montage {
             title: "t".into(), items, music: None, music_start_s: 0.0, music_end_s: None, music_fade_in_s: 0.0, music_fade_out_s: 0.0,
             temperature: 0.0, saturation: 1.0, contrast: 1.0, brightness: 0.0, music_volume: 0.8, game_volume: 1.0, look: "none".into(),
-            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5,
+            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5, scoreboards: vec![], scoreboard_s: 5.0,
         }
     }
 }

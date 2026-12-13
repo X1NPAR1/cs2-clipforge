@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AiConfig,
+  AiProvider,
+  AiSuggestion,
   AppSettings,
   Clip,
   ClipPlan,
@@ -45,9 +48,16 @@ export const api = {
   trimClip: (id: string, startS: number, endS: number) => invoke<Clip>("trim_clip", { id, startS, endS }),
   revealClip: (id: string) => invoke<void>("reveal_clip", { id }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
+  saveScoreboard: (dataUrl: string) => invoke<string>("save_scoreboard", { dataUrl }),
   installTools: () => invoke<void>("install_tools"),
   renderMontage: (montage: Montage) => invoke<Clip>("render_montage", { montage }),
   cancelMontage: () => invoke<void>("cancel_montage"),
+  aiProviders: () => invoke<AiProvider[]>("ai_providers"),
+  aiSetKey: (provider: string, key: string) => invoke<void>("ai_set_key", { provider, key }),
+  aiListModels: (provider: string) => invoke<string[]>("ai_list_models", { provider }),
+  aiGetConfig: () => invoke<AiConfig>("ai_get_config"),
+  aiSetConfig: (config: AiConfig) => invoke<void>("ai_set_config", { config }),
+  aiSuggest: (prompt: string) => invoke<AiSuggestion>("ai_suggest", { prompt }),
   faceitHasKey: () => invoke<boolean>("faceit_has_key"),
   faceitSetKey: (key: string) => invoke<void>("faceit_set_key", { key }),
   faceitProfile: (nickname: string) => invoke<FaceitProfile>("faceit_profile", { nickname }),

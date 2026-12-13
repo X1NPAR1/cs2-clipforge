@@ -158,6 +158,12 @@ pub fn parsed(db: &Db, id: &str) -> AppResult<ParsedDemo> {
     match DemoParser2.parse(Path::new(&path)) {
         Ok(fresh) => {
             db.conn().execute("UPDATE matches SET data_json = ?1 WHERE id = ?2", params![serde_json::to_string(&fresh)?, id])?;
+            // Team names may only be readable by the newer parser.
+            if let Some(mut sum) = get_summary(db, id)? {
+                sum.team_a = fresh.team_a.clone();
+                sum.team_b = fresh.team_b.clone();
+                db.conn().execute("UPDATE matches SET summary_json = ?1 WHERE id = ?2", params![serde_json::to_string(&sum)?, id])?;
+            }
             Ok(fresh)
         }
         Err(e) => {

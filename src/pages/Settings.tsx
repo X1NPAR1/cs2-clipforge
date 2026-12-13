@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useApp } from "../app/store";
 import { PageTitle } from "../components/Shell";
 import { Button, Card, NumberField, Select, Spinner, Switch } from "../components/ui";
+import { AiSettings } from "../features/ai/AiSettings";
 import { checkForUpdates, type UpdateStatus } from "../features/updater/updater";
 import { api, errorMessage } from "../lib/ipc";
 import { formatBytes } from "../lib/format";
@@ -247,6 +248,7 @@ export function Settings() {
             </>
           )}
         </Card>
+        <AiSettings />
       </div>
     </div>
   );

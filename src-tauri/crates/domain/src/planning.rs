@@ -390,11 +390,43 @@ pub fn plan_clips(m: &MatchData, player: SteamId, s: &PlanSettings) -> ClipPlan 
         }
     }
 
+    let mut clips = merge_overlapping(clips, m);
     if let Some(max) = s.max_clips {
         clips.truncate(max);
     }
     let total = clips.iter().map(|c| c.duration_s).sum();
     ClipPlan { player, player_name: pname(player), sequences: qualifying, clips, total_duration_s: total }
+}
+
+/// The same POV recorded twice over the same seconds is one scene: kills seconds apart
+/// (e.g. "every kill its own clip") would otherwise produce a 14 s and a 17 s copy of it.
+/// Overlapping clips of the same POV in the same round become one clip covering both.
+fn merge_overlapping(clips: Vec<PlannedClip>, m: &MatchData) -> Vec<PlannedClip> {
+    let mut out: Vec<PlannedClip> = Vec::with_capacity(clips.len());
+    for c in clips {
+        let hit = out.iter_mut().find(|o| o.pov == c.pov && o.pov_steamid == c.pov_steamid && o.round == c.round && c.start_tick < o.end_tick && o.start_tick < c.end_tick);
+        match hit {
+            Some(o) => {
+                o.start_tick = o.start_tick.min(c.start_tick);
+                o.end_tick = o.end_tick.max(c.end_tick);
+                o.duration_s = m.ticks_to_seconds(o.end_tick - o.start_tick);
+                for k in c.kill_ticks {
+                    if !o.kill_ticks.contains(&k) {
+                        o.kill_ticks.push(k);
+                    }
+                }
+                o.kill_ticks.sort_unstable();
+                for t in c.tags {
+                    if !o.tags.contains(&t) {
+                        o.tags.push(t);
+                    }
+                }
+                // Keep the label of the bigger moment (3K over 1K).
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -409,6 +441,21 @@ mod tests {
             kill(5000 + 256, 1, 1, 103, true),
             kill(15_000, 2, 1, 104, false),
         ])
+    }
+
+    #[test]
+    fn every_kill_mode_does_not_record_the_same_scene_twice() {
+        let mut st = PlanSettings::default();
+        st.mode = ClipMode::AllKills;
+        let p = plan_clips(&triple(), 1, &st);
+        let users: Vec<_> = p.clips.iter().filter(|c| c.pov == PovKind::User).collect();
+        // Three kills two seconds apart: one user clip with all three kills, plus round 2.
+        assert_eq!(users.len(), 2, "{:?}", users.iter().map(|c| (c.start_tick, c.end_tick)).collect::<Vec<_>>());
+        assert_eq!(users[0].kill_ticks.len(), 3);
+        for w in p.clips.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            assert!(!(a.pov_steamid == b.pov_steamid && a.round == b.round && a.start_tick < b.end_tick && b.start_tick < a.end_tick));
+        }
     }
 
     #[test]
@@ -453,14 +500,16 @@ mod tests {
     fn all_kills_mode_is_individual() {
         let s = PlanSettings { mode: ClipMode::AllKills, enemy_pov: PovSelection::None, ..Default::default() };
         let p = plan_clips(&triple(), 1, &s);
-        assert_eq!(p.clips.len(), 4);
+        // Round 1's three kills are 2 s apart, so their windows overlap and form one clip.
+        assert_eq!(p.clips.len(), 2);
     }
 
     #[test]
     fn both_grouping_dedups_enemies() {
         let s = PlanSettings { grouping: Grouping::Both, ..Default::default() };
         let p = plan_clips(&triple(), 1, &s);
-        assert_eq!(p.clips.iter().filter(|c| c.pov == PovKind::User).count(), 4);
+        // The group and its single-kill cuts cover the same seconds: recorded once.
+        assert_eq!(p.clips.iter().filter(|c| c.pov == PovKind::User).count(), 1);
         assert_eq!(p.clips.iter().filter(|c| c.pov == PovKind::Enemy).count(), 3);
     }
 
