@@ -116,7 +116,6 @@ const withTitle = (x: Montage, title: string): TextLayer[] => (x.texts?.length ?
 function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip | undefined): Montage {
   const n = x.items.length;
   const hasMusic = !!x.music;
-  const multi = (c?: Clip) => !!c && (/^(3K|4K|5K|ACE)$/i.test(c.category) || c.tags.some((tg) => tg.startsWith("clutch_") || tg === "round_ace_part"));
   const first = x.items[0] && clipOf(x.items[0]);
   const title = x.texts?.[0]?.text || (first && first.map ? `${first.pov_name} — ${mapName(first.map)}` : "");
   if (id === "hype") {
@@ -146,12 +145,9 @@ function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip
       slowmo_speed: 0.5,
       items: x.items.map((it, i) => {
         const [tr, d] = i === 0 ? ["cut", 0.4] : i === n - 1 && n > 2 ? ["fadeblack", 0.6] : rhythm[(i - 1) % rhythm.length];
-        // Slow motion around every kill when the clip knows its kill moments; otherwise big
-        // moments get a touch of slow motion.
-        const c = clipOf(it);
-        const kt = c?.kill_times ?? [];
-        const canSlow = kt.length > 0 && !c?.tags.includes("slowmo");
-        return { ...it, transition: tr, transition_s: d, kill_times: kt, kill_slowmo: canSlow, speed: !canSlow && multi(c) ? 0.75 : 1 };
+        // Kill slow motion and clip speed stay as the user set them (slow motion is opt-in).
+        const kt = clipOf(it)?.kill_times ?? [];
+        return { ...it, transition: tr, transition_s: d, kill_times: kt };
       }),
     };
   }
