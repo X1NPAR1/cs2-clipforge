@@ -93,6 +93,9 @@ export const QUALITIES = [
   ["3840x2160", "4K · 2160p"],
   ["2560x1440", "1440p (QHD)"],
   ["1920x1080", "1080p (Full HD)"],
+  ["1920x804", "2.39:1 Sinema (1920×804)"],
+  ["1920x960", "2:1 Sinematik (1920×960)"],
+  ["1920x1038", "1.85:1 Film (1920×1038)"],
   ["1280x720", "720p (HD)"],
   ["854x480", "480p"],
   ["640x360", "360p"],
@@ -258,7 +261,13 @@ function speedSegments(it: MontageItem, slow: number): [number, number, number][
     t = b;
   }
   if (it.out_s - t > 0.05 || !out.length) out.push([t, it.out_s, 1]);
-  return out;
+  const tail = Math.min(it.tail_slow_s ?? 0, (it.out_s - it.in_s) / 2);
+  if (tail <= 0.05) return out;
+  // Slow-motion outro: the last `tail` source seconds at 0.5×.
+  const cut = it.out_s - tail;
+  return out.flatMap(([a, b, sp]): [number, number, number][] =>
+    b <= cut ? [[a, b, sp]] : a >= cut ? [[a, b, Math.min(sp, 0.5)]] : [[a, cut, sp], [cut, b, Math.min(sp, 0.5)]],
+  );
 }
 let SLOW = 0.5;
 const itemLen = (i: MontageItem) => speedSegments(i, SLOW).reduce((acc, [a, b, s]) => acc + (b - a) / s, 0) / i.speed;
@@ -316,10 +325,15 @@ function envelope(t: number, total: number, fi: number, fo: number) {
 }
 
 /** Overlay colour/opacity that imitates the transitions and fades in the live preview. */
-function overlayAt(m: Montage, items: MontageItem[], starts: number[], t: number, total: number): { color: string; a: number } {
+function overlayAt(m: Montage, items: MontageItem[], starts: number[], t: number, total: number, clipsEnd: number | null): { color: string; a: number } {
   const fi = Math.min(m.fade_in_s, total / 3);
-  const fo = Math.min(m.fade_out_s, total / 3);
-  let black = 1 - envelope(t, total, fi, fo);
+  let black: number;
+  if (clipsEnd !== null) {
+    // Ending: gameplay fades to black, then the scenes fade in from black.
+    const fo = Math.min(m.fade_out_s, clipsEnd / 3);
+    black = t < clipsEnd ? 1 - envelope(t, clipsEnd, fi, fo) : Math.max(0, 1 - (t - clipsEnd) / 0.6);
+    black = Math.max(black, 1 - envelope(t, total, 0, Math.min(m.fade_out_s, 1)));
+  } else black = 1 - envelope(t, total, fi, Math.min(m.fade_out_s, total / 3));
   let white = 0;
   for (let i = 1; i < items.length; i++) {
     const ov = overlapOf(items, i);
@@ -557,7 +571,13 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
   const tiles = useRef<(HTMLDivElement | null)[]>([]);
 
   // Drop items whose clip was deleted from the library.
-  const items = m.items.filter((i) => byId.has(i.clip_id));
+  // With the e-sports ending, the last clip's final seconds play at 0.5× while fading out.
+  const items = useMemo(() => {
+    const xs = m.items.filter((i) => byId.has(i.clip_id));
+    if (!m.scoreboard_on || !xs.length) return xs;
+    const last = xs[xs.length - 1];
+    return [...xs.slice(0, -1), { ...last, tail_slow_s: Math.max(1.5, Math.min(m.fade_out_s, 10)) / 2 }];
+  }, [m.items, byId, m.scoreboard_on, m.fade_out_s]);
   useEffect(() => {
     try {
       localStorage.setItem(draftKey, JSON.stringify(m));
@@ -708,7 +728,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
     return out;
   }, [items, starts, byId]);
   const cur = items.length ? itemAt(items, starts, Math.min(pos, total)) : -1;
-  const overlay = items.length ? overlayAt(m, items, starts, pos, total) : { color: "#000", a: 0 };
+  const overlay = items.length ? overlayAt(m, items, starts, pos, total, m.scoreboard_on && boards.length ? clipsTotal : null) : { color: "#000", a: 0 };
   const musicUrl = m.music ? convertFileSrc(m.music) : undefined;
 
   /** Puts the video (and music) at montage time `t`. */
@@ -736,7 +756,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
       if (v.readyState >= 1) v.currentTime = want;
       else v.onloadedmetadata = () => ((v.currentTime = want), (v.onloadedmetadata = null));
     }
-    const g = envelope(t, total, Math.min(m.fade_in_s, total / 3), Math.min(m.fade_out_s, total / 3));
+    const g = m.scoreboard_on && boards.length ? envelope(t, clipsTotal, Math.min(m.fade_in_s, clipsTotal / 3), Math.max(0.3, Math.min(m.fade_out_s, clipsTotal / 3))) : envelope(t, total, Math.min(m.fade_in_s, total / 3), Math.min(m.fade_out_s, total / 3));
     v.volume = Math.max(0, Math.min(1, m.game_volume * g));
   };
   /** Music follows the timeline: silent before its position, then the chosen song range. */
@@ -984,14 +1004,15 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
 
       {/* Preview + timeline */}
       <div className="flex min-h-0 flex-col gap-3">
-        <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden rounded-xl border border-line bg-black [container-type:size]">
-          {/* 16:9 stage, so bars, title and fades sit on the picture like in the export. */}
-          <div ref={stage} className="relative aspect-video [container-type:size]" style={{ width: "min(100cqw, 100cqh * 16 / 9)" }}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line bg-black">
+        <div className="relative grid min-h-0 flex-1 place-items-center [container-type:size]">
+          {/* Stage in the export's aspect ratio, so bars, title and fades sit on the picture like in the export. */}
+          <div ref={stage} className="relative [container-type:size]" style={{ aspectRatio: `${m.width} / ${m.height}`, width: `min(100cqw, 100cqh * ${m.width} / ${m.height})` }}>
           <video
             ref={video}
             playsInline
             onClick={() => (playing ? pause() : play())}
-            className="size-full object-contain"
+            className={clsx("size-full", m.width / m.height > 1.9 ? "object-cover" : "object-contain")}
             // Approximate the colour grade live; the export uses the exact FFmpeg filters.
             style={{
               filter: `saturate(${m.saturation}) contrast(${m.contrast}) brightness(${1 + m.brightness}) sepia(${Math.max(0, m.temperature) / 250}) hue-rotate(${Math.min(0, m.temperature) / 8}deg)`,
@@ -1050,15 +1071,16 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
               </div>
             </div>
           )}
-          {m.letterbox && items.length > 0 && (
+          {m.letterbox && items.length > 0 && boardIdx < 0 && (
             <>
               <div className="pointer-events-none absolute inset-x-0 top-0 h-[11%] bg-black" />
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[11%] bg-black" />
             </>
           )}
           </div>
+        </div>
           {items.length > 0 && (
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pt-8 pb-1.5">
+            <div className="shrink-0 border-t border-line/60 bg-s1/60 px-3 pt-2 pb-1.5">
               <SeekBar value={pos} duration={total} onSeek={(t) => (seekTo(t), setSel(itemAt(items, starts, t)))} markers={starts.slice(1)} />
               <div className="flex items-center gap-1 text-white">
                 <PlayerButton label={playing ? t("Pause") : t("Play")} onClick={() => (playing ? pause() : play())}>

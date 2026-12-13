@@ -28,12 +28,32 @@ pub struct MontageItem {
     pub kill_slowmo: bool,
     #[serde(default)]
     pub kill_times: Vec<f64>,
+    /// Last `tail_slow_s` source seconds play at 0.5× (slow-motion outro before the ending).
+    #[serde(default)]
+    pub tail_slow_s: f64,
 }
 
 impl MontageItem {
     fn segments(&self, slow: f64) -> Vec<(f64, f64, f64)> {
         let kills: &[f64] = if self.kill_slowmo { &self.kill_times } else { &[] };
-        crate::media::speed_segments(self.in_s, self.out_s, kills, slow)
+        let segs = crate::media::speed_segments(self.in_s, self.out_s, kills, slow);
+        let tail = self.tail_slow_s.min((self.out_s - self.in_s) / 2.0);
+        if tail <= 0.05 {
+            return segs;
+        }
+        let cut = self.out_s - tail;
+        let mut out = vec![];
+        for (a, b, sp) in segs {
+            if b <= cut {
+                out.push((a, b, sp));
+            } else if a >= cut {
+                out.push((a, b, sp.min(0.5)));
+            } else {
+                out.push((a, cut, sp));
+                out.push((cut, b, sp.min(0.5)));
+            }
+        }
+        out
     }
 }
 
@@ -293,7 +313,13 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     let (w, h, fps) = (m.width, m.height, m.fps);
     let mut g: Vec<String> = vec![];
     for (i, it) in m.items.iter().enumerate() {
-        let post = format!(",scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,settb=AVTB");
+        // Cinematic wide outputs (2:1, 2.39:1 …) crop the gameplay to fill the frame; others fit.
+        let fit = if w as f64 / h as f64 > 1.9 {
+            format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
+        } else {
+            format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
+        };
+        let post = format!(",{fit},setsar=1,fps={fps},format=yuv420p,settb=AVTB");
         let segs = it.segments(m.slowmo_speed);
         if segs.len() > 1 {
             g.extend(crate::media::ramp_graph(i, &segs, it.speed, inputs[i].has_audio, &post, &format!("v{i}"), &format!("a{i}")));
@@ -366,6 +392,13 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
             tl.y
         ));
     }
+    // With an ending, the gameplay fades to black before the scenes fade in.
+    let clips_len = clips_length(m);
+    let ending = !m.scoreboards.is_empty();
+    let fo_clips = m.fade_out_s.clamp(0.0, 10.0).min(clips_len / 3.0);
+    if ending && fo_clips > 0.0 {
+        vf.push(format!("fade=t=out:st={:.3}:d={fo_clips:.3}", clips_len - fo_clips));
+    }
     // Grade, bars and title apply to the gameplay only; scoreboards stay clean.
     vf.push("settb=AVTB".into());
     g.push(format!("[{vlab}]{}[vgraded]", vf.join(",")));
@@ -387,7 +420,7 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         alab = format!("bax{j}");
     }
     let fi = m.fade_in_s.clamp(0.0, 10.0).min(total / 3.0);
-    let fo = m.fade_out_s.clamp(0.0, 10.0).min(total / 3.0);
+    let fo = if ending { m.fade_out_s.clamp(0.0, 1.0) } else { m.fade_out_s.clamp(0.0, 10.0).min(total / 3.0) };
     let mut fades: Vec<String> = vec![];
     if fi > 0.0 {
         fades.push(format!("fade=t=in:st=0:d={fi:.3}"));
@@ -402,7 +435,11 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         af.push(format!("afade=t=in:st=0:d={fi:.3}"));
     }
     if fo > 0.0 {
-        af.push(format!("afade=t=out:st={:.3}:d={fo:.3}", total - fo));
+        if ending {
+            af.push(format!("afade=t=out:st={:.3}:d={:.3}", clips_len - fo_clips.max(0.3), fo_clips.max(0.3)));
+        } else {
+            af.push(format!("afade=t=out:st={:.3}:d={fo:.3}", total - fo));
+        }
     }
     if music.is_some() {
         let mi = inputs.len() + m.scoreboards.len();
@@ -452,7 +489,7 @@ mod tests {
     use super::*;
 
     fn item(tr: &str, speed: f64) -> MontageItem {
-        MontageItem { clip_id: "c".into(), in_s: 1.0, out_s: 7.0, speed, transition: tr.into(), transition_s: 0.5, kill_slowmo: false, kill_times: vec![] }
+        MontageItem { clip_id: "c".into(), in_s: 1.0, out_s: 7.0, speed, transition: tr.into(), transition_s: 0.5, kill_slowmo: false, kill_times: vec![], tail_slow_s: 0.0 }
     }
 
     fn montage(items: Vec<MontageItem>) -> Montage {
@@ -644,7 +681,7 @@ mod render_check {
     fn print_args() {
         let dir = std::env::var("MONTAGE_DIR").unwrap();
         let d = Path::new(&dir);
-        let it = |tr: &str| MontageItem { clip_id: "c".into(), in_s: 0.0, out_s: 6.0, speed: 1.0, transition: tr.into(), transition_s: 0.6, kill_slowmo: true, kill_times: vec![3.0] };
+        let it = |tr: &str| MontageItem { clip_id: "c".into(), in_s: 0.0, out_s: 6.0, speed: 1.0, transition: tr.into(), transition_s: 0.6, kill_slowmo: true, kill_times: vec![3.0], tail_slow_s: 0.0 };
         let mut m = tests_support::montage(vec![it("cut"), it("fadeblack")]);
         m.fade_in_s = 1.0;
         m.fade_out_s = 2.0;
@@ -655,7 +692,7 @@ mod render_check {
         m.music_offset_s = 1.5;
         m.texts = vec![TextLayer { text: "XANTARES - Mirage".into(), start_s: 0.5, dur_s: 3.0, x: 0.5, y: 0.8, size: 0.07, color: "#ffd400".into() }];
         let mut items = m.items.clone();
-        items.push(MontageItem { clip_id: "img".into(), in_s: 0.0, out_s: 2.0, speed: 1.0, transition: "fade".into(), transition_s: 0.4, kill_slowmo: false, kill_times: vec![] });
+        items.push(MontageItem { clip_id: "img".into(), in_s: 0.0, out_s: 2.0, speed: 1.0, transition: "fade".into(), transition_s: 0.4, kill_slowmo: false, kill_times: vec![], tail_slow_s: 0.0 });
         m.items = items;
         let inputs = [
             Input { path: d.join("a.mp4"), has_audio: true, image: false },

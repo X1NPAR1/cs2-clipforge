@@ -243,6 +243,7 @@ export interface MontageItem {
   transition_s: number;
   kill_slowmo?: boolean;
   kill_times?: number[];
+  tail_slow_s?: number;
 }
 
 export interface Montage {
