@@ -1,5 +1,6 @@
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
+import { t } from "../../lib/i18n";
 import { errorMessage } from "../../lib/ipc";
 
 export type UpdateStatus =
@@ -14,16 +15,16 @@ export type UpdateStatus =
  * `manual` controls whether "no update"/errors are surfaced.
  */
 export async function checkForUpdates(onStatus: (s: UpdateStatus) => void, manual = false) {
-  if (manual) onStatus({ state: "checking", message: "Checking for updates…" });
+  if (manual) onStatus({ state: "checking", message: t("Checking for updates…") });
   try {
     const update = await check();
     if (!update) {
-      if (manual) onStatus({ state: "none", message: `You're on the latest version (${__APP_VERSION__}).` });
+      if (manual) onStatus({ state: "none", message: t("You're on the latest version ({v}).", { v: __APP_VERSION__ }) });
       return;
     }
     onStatus({
       state: "available",
-      message: `Version ${update.version} is available.`,
+      message: t("Version {v} is available.", { v: update.version }),
       version: update.version,
       notes: update.body ?? null,
       install: async () => {
@@ -33,13 +34,13 @@ export async function checkForUpdates(onStatus: (s: UpdateStatus) => void, manua
           if (ev.event === "Started") total = ev.data.contentLength ?? 0;
           if (ev.event === "Progress") {
             got += ev.data.chunkLength;
-            onStatus({ state: "downloading", message: "Downloading update…", progress: total ? got / total : 0 });
+            onStatus({ state: "downloading", message: t("Downloading update…"), progress: total ? got / total : 0 });
           }
         });
         await relaunch();
       },
     });
   } catch (e) {
-    if (manual) onStatus({ state: "error", message: `Update check failed: ${errorMessage(e)}` });
+    if (manual) onStatus({ state: "error", message: t("Update check failed: {e}", { e: errorMessage(e) }) });
   }
 }

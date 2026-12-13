@@ -1,0 +1,10 @@
+import { chromium } from "@playwright/test";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9223");
+const page = browser.contexts()[0].pages()[0];
+await page.waitForTimeout(3000);
+console.log("version label:", await page.locator("text=/^v0\.1\.\d/").first().innerText().catch(() => "?"));
+const btn = page.getByRole("button", { name: /Install and restart|Kur ve yeniden başlat/ });
+console.log("update offered:", await btn.count());
+console.log(await page.locator("body").innerText().then((t) => t.split("\n").filter((l) => /0\.1\.4|güncelle|update/i.test(l)).slice(0, 5)));
+await page.screenshot({ path: "tests/visual/screens/update-offer.png" });
+await browser.close();

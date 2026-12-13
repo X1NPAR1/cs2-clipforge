@@ -431,4 +431,9 @@ export const tr: Record<string, string> = {
   "Kill": "Kill",
   "Move {n} to Recycle Bin": "{n} klibi Geri Dönüşüm Kutusu'na taşı",
   "Delete {n}": "{n} klibi sil",
+  "Checking for updates…": "Güncellemeler denetleniyor…",
+  "You're on the latest version ({v}).": "En güncel sürümü kullanıyorsun ({v}).",
+  "Version {v} is available.": "{v} sürümü hazır.",
+  "Downloading update…": "Güncelleme indiriliyor…",
+  "Update check failed: {e}": "Güncelleme denetlenemedi: {e}",
 };
