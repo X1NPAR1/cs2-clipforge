@@ -1,0 +1,31 @@
+import { chromium } from "@playwright/test";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages().find((p) => p.url().includes("localhost:1420"));
+await page.reload(); await page.waitForTimeout(2000);
+await page.getByRole("button", { name: /Editor|Düzenleyici/ }).first().click(); await page.waitForTimeout(500);
+await page.getByRole("tab", { name: /Montage|Montaj/ }).click(); await page.waitForTimeout(400);
+const bin = page.locator("button:has(svg.lucide-plus)");
+for (let i = 0; i < 3; i++) await bin.nth(i).click();
+await page.waitForTimeout(400);
+const names = () => page.locator("[class*='cursor-grab'] p.truncate").allInnerTexts();
+console.log("timeline", await names());
+await page.getByRole("button", { name: /Remove from timeline|Zaman çizelgesinden kaldır/ }).nth(1).click({ force: true });
+await page.waitForTimeout(300);
+console.log("after tile delete", await names());
+await page.locator("[class*='cursor-grab']").first().click(); await page.waitForTimeout(200);
+await page.keyboard.press("Delete"); await page.waitForTimeout(300);
+console.log("after Delete key", await names());
+// trim the remaining clip with the handle
+await page.locator("[class*='cursor-grab']").first().click(); await page.waitForTimeout(300);
+const inH = page.getByRole("slider", { name: /^(In|Başlangıç)$/ });
+const b = await inH.boundingBox(); const bar = await page.locator("#trim-bar > div").boundingBox();
+await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down();
+await page.mouse.move(b.x + bar.width * 0.25, b.y + b.height / 2, { steps: 8 }); await page.mouse.up();
+await page.waitForTimeout(300);
+const d = await page.evaluate(() => JSON.parse(localStorage.getItem("clipforge.montage.v1")).items.map((i) => [i.in_s, i.out_s]));
+console.log("trim", JSON.stringify(d));
+await page.locator("#trim-bar").screenshot({ path: "tests/visual/screens/trim.png" });
+// library delete: delete clip A (shares its cover with C)
+await page.getByRole("button", { name: /Clip Library|Klip Kütüphanesi/ }).first().click(); await page.waitForTimeout(800);
+console.log("library", await page.locator("main").innerText().then((t) => (t.match(/Test[ABC]/g) || []).join(",")));
+await browser.close();

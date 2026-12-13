@@ -424,4 +424,11 @@ export const tr: Record<string, string> = {
   "This clip was recorded with kill slow motion already.": "Bu klip zaten kill ağır çekimiyle kaydedildi.",
   "Kill moments are known for clips recorded with ClipForge 0.1.3 or newer.": "Kill anları yalnızca ClipForge 0.1.3 ve sonrası ile kaydedilen kliplerde bilinir.",
   "Empty = every player's own crosshair is shown in their clips": "Boş = kliplerde her oyuncunun kendi crosshair'i görünür",
+  "Remove from timeline": "Zaman çizelgesinden kaldır",
+  "Play selection": "Seçimi oynat",
+  "Reset": "Sıfırla",
+  "Trim: drag the purple handles": "Kırp: mor tutamaçları sürükle",
+  "Kill": "Kill",
+  "Move {n} to Recycle Bin": "{n} klibi Geri Dönüşüm Kutusu'na taşı",
+  "Delete {n}": "{n} klibi sil",
 };

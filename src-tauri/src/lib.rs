@@ -417,7 +417,24 @@ fn remove_job(state: State<AppState>, id: String) -> Cmd<()> {
 
 #[tauri::command]
 fn list_clips(state: State<AppState>) -> Cmd<Vec<jobs::Clip>> {
-    clips::list(&state.db)
+    let mut list = clips::list(&state.db)?;
+    // Recreate covers that went missing (e.g. deleted together with another clip).
+    let ffmpeg = env::find_ffmpeg(&state.roots());
+    for c in list.iter_mut().filter(|c| c.status == "completed") {
+        let missing = c.thumbnail.as_ref().is_none_or(|t| !std::path::Path::new(t).is_file());
+        let video = std::path::PathBuf::from(&c.path);
+        if !missing || !video.is_file() {
+            continue;
+        }
+        let Some(ff) = &ffmpeg else { break };
+        let thumb = video.with_extension("jpg");
+        let at = c.kill_times.first().map(|k| (k - 0.3).max(0.0)).unwrap_or(c.duration_s / 3.0);
+        if media::thumbnail(ff, &video, at, &thumb) {
+            c.thumbnail = Some(thumb.display().to_string());
+            let _ = clips::insert(&state.db, c);
+        }
+    }
+    Ok(list)
 }
 
 #[tauri::command]

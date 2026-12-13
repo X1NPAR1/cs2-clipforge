@@ -34,7 +34,8 @@ export function Clips() {
         (!q || [c.pov_name, c.map, c.weapon, c.category, c.path].some((v) => v.toLowerCase().includes(q))),
     );
   }, [clips, filter, search]);
-  const current = visible.find((c) => c.id === active) ?? visible[0] ?? null;
+  const [deleting, setDeleting] = useState<Set<string>>(new Set());
+  const current = visible.find((c) => c.id === active && !deleting.has(c.id)) ?? visible.find((c) => !deleting.has(c.id)) ?? null;
 
   async function run(op: () => Promise<unknown>) {
     try {
@@ -67,12 +68,24 @@ export function Clips() {
             />
             {selected.size > 0 &&
               (confirmDelete ? (
-                <Button variant="danger" icon={Trash2} onClick={() => run(async () => (await api.deleteClips([...selected]), setSelected(new Set()), setConfirmDelete(false)))}>
-                  Move {selected.size} to Recycle Bin
+                <Button variant="danger" icon={Trash2} onClick={() => run(async () => {
+                    const ids = [...selected];
+                    // Close the preview first so the video file is not locked by the player.
+                    setDeleting(new Set(ids));
+                    setConfirmDelete(false);
+                    await new Promise((r) => setTimeout(r, 300));
+                    try {
+                      await api.deleteClips(ids);
+                      setSelected(new Set());
+                    } finally {
+                      setDeleting(new Set());
+                    }
+                  })}>
+                  {t("Move {n} to Recycle Bin", { n: selected.size })}
                 </Button>
               ) : (
                 <Button icon={Trash2} onClick={() => setConfirmDelete(true)}>
-                  Delete {selected.size}
+                  {t("Delete {n}", { n: selected.size })}
                 </Button>
               ))}
           </>
@@ -84,7 +97,7 @@ export function Clips() {
           {!clips && !error && <Spinner label={t("Loading clips…")} />}
           {clips && visible.length === 0 && <EmptyState icon={Film} title={clips.length ? t("No clips match") : t("No clips yet")} body={t("Generated clips land here after they pass validation.")} />}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-            {visible.map((c) => (
+            {visible.filter((c) => !deleting.has(c.id)).map((c) => (
               <ClipCard
                 key={c.id}
                 clip={c}
@@ -153,7 +166,7 @@ function ClipCard({ clip, active, checked, onOpen, onCheck }: { clip: Clip; acti
   return (
     <div className={clsx("group overflow-hidden rounded-xl border bg-s2", active ? "border-accent" : "border-line hover:border-line-strong")}>
       <button onClick={onOpen} className="relative block aspect-video w-full bg-s3">
-        {clip.thumbnail ? <img src={convertFileSrc(clip.thumbnail)} alt="" className="size-full object-cover" /> : <Film className="m-auto size-6 text-faint" />}
+        <Thumb src={clip.thumbnail} />
         <span className="tabular absolute right-1.5 bottom-1.5 rounded bg-black/75 px-1.5 text-[11px] text-white">{formatDuration(clip.duration_s)}</span>
         <Play className="absolute inset-0 m-auto size-8 text-white opacity-0 drop-shadow transition-opacity group-hover:opacity-90" />
       </button>
@@ -194,4 +207,11 @@ function RenameForm({ clip, onDone }: { clip: Clip; onDone: (name: string | null
       <Button type="submit" variant="primary">{t("Save")}</Button>
     </form>
   );
+}
+
+/** Clip cover with a placeholder when the image is missing or cannot be loaded. */
+function Thumb({ src }: { src: string | null }) {
+  const [broken, setBroken] = useState(false);
+  if (!src || broken) return <Film className="m-auto size-6 text-faint" />;
+  return <img src={convertFileSrc(src)} alt="" onError={() => setBroken(true)} className="size-full object-cover" />;
 }

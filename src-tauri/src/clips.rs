@@ -46,17 +46,42 @@ pub fn rename(db: &Db, id: &str, name: &str) -> AppResult<Clip> {
 }
 
 /// Moves clips to the Recycle Bin (recoverable) and removes them from the library.
+/// Moves the clip files to the Recycle Bin and removes them from the library. A clip is only
+/// removed from the library once its video is gone, and a cover shared with another clip
+/// (trims reuse the original's cover) is kept.
 pub fn delete(db: &Db, ids: &[String]) -> AppResult<()> {
+    let mut failed = vec![];
     for id in ids {
-        let c = get(db, id)?;
-        for p in [Some(c.path.clone()), c.thumbnail.clone()].into_iter().flatten() {
-            if Path::new(&p).exists() {
-                trash::delete(&p).map_err(|e| AppError::user(format!("Could not move {p} to the Recycle Bin: {e}")))?;
+        let Ok(c) = get(db, id) else { continue };
+        let video = Path::new(&c.path);
+        if video.exists() {
+            // The preview may still hold the file for a moment after it was closed.
+            let mut res = trash::delete(video);
+            for _ in 0..8 {
+                if res.is_ok() || !video.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                res = trash::delete(video);
+            }
+            if video.exists() {
+                failed.push(format!("{}: {}", video.file_name().unwrap_or_default().to_string_lossy(), res.err().map(|e| e.to_string()).unwrap_or_default()));
+                continue;
             }
         }
         db.conn().execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        if let Some(thumb) = &c.thumbnail {
+            let shared = list(db)?.iter().any(|o| o.thumbnail.as_deref() == Some(thumb.as_str()));
+            if !shared && Path::new(thumb).exists() {
+                let _ = trash::delete(thumb);
+            }
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::user(format!("Could not move to the Recycle Bin (file in use?): {}", failed.join("; "))))
+    }
 }
 
 pub fn trim(db: &Db, ffmpeg: &Path, id: &str, start: f64, end: f64, dir: &Path) -> AppResult<Clip> {

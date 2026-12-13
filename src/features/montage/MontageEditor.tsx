@@ -17,6 +17,7 @@ import {
   Square,
   GripVertical,
   Trash2,
+  Scissors,
   Wand2,
   X,
 } from "lucide-react";
@@ -356,6 +357,78 @@ function Slider({ value, min, max, step, onChange, label, fmt }: { value: number
   );
 }
 
+/** Clip trim bar: drag the left/right handles (or the kept region) to set in/out points. */
+function TrimBar({
+  duration,
+  value,
+  kills,
+  playhead,
+  onChange,
+  onCommit,
+}: {
+  duration: number;
+  value: [number, number];
+  kills: number[];
+  playhead: number | null;
+  onChange: (v: [number, number], edge: "in" | "out") => void;
+  onCommit: () => void;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ edge: "in" | "out" | "move"; x: number; v: [number, number] } | null>(null);
+  const MIN = 0.5;
+  const pct = (t: number) => (duration > 0 ? (t / duration) * 100 : 0);
+  const toTime = (dx: number) => (dx / (bar.current?.getBoundingClientRect().width || 1)) * duration;
+  const round = (t: number) => Math.round(t * 20) / 20;
+  const start = (edge: "in" | "out" | "move") => (e: React.PointerEvent) => {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    drag.current = { edge, x: e.clientX, v: value };
+  };
+  const moveTo = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const dt = toTime(e.clientX - d.x);
+    let [a, b] = d.v;
+    if (d.edge === "in") a = Math.min(Math.max(0, a + dt), b - MIN);
+    else if (d.edge === "out") b = Math.max(Math.min(duration, b + dt), a + MIN);
+    else {
+      const len = b - a;
+      a = Math.min(Math.max(0, a + dt), duration - len);
+      b = a + len;
+    }
+    onChange([round(a), round(b)], d.edge === "out" ? "out" : "in");
+  };
+  const end = () => {
+    if (drag.current) onCommit();
+    drag.current = null;
+  };
+  const handle = "absolute inset-y-0 z-[2] grid w-3 cursor-ew-resize place-items-center bg-accent text-white";
+  return (
+    <div id="trim-bar">
+      <p className="mb-1 text-[12px] text-muted">{t("Trim: drag the purple handles")}</p>
+      <div ref={bar} className="relative h-11 touch-none select-none rounded-md bg-s2 ring-1 ring-line" onPointerMove={moveTo} onPointerUp={end} onPointerCancel={end}>
+        {kills.map((k, i) => (
+          <div key={i} title={t("Kill")} className="absolute inset-y-1 w-0.5 rounded bg-danger/80" style={{ left: `${pct(k)}%` }} />
+        ))}
+        <div className="absolute inset-y-0 left-0 rounded-l-md bg-black/55" style={{ width: `${pct(value[0])}%` }} />
+        <div className="absolute inset-y-0 right-0 rounded-r-md bg-black/55" style={{ width: `${100 - pct(value[1])}%` }} />
+        <div
+          className="absolute inset-y-0 z-[1] cursor-grab border-y-2 border-accent active:cursor-grabbing"
+          style={{ left: `${pct(value[0])}%`, width: `${pct(value[1]) - pct(value[0])}%` }}
+          onPointerDown={start("move")}
+        />
+        <div className={clsx(handle, "rounded-l-md")} style={{ left: `calc(${pct(value[0])}% - 6px)` }} onPointerDown={start("in")} role="slider" aria-label={t("In")} aria-valuenow={value[0]}>
+          <span className="h-4 w-0.5 rounded bg-white/90" />
+        </div>
+        <div className={clsx(handle, "rounded-r-md")} style={{ left: `calc(${pct(value[1])}% - 6px)` }} onPointerDown={start("out")} role="slider" aria-label={t("Out")} aria-valuenow={value[1]}>
+          <span className="h-4 w-0.5 rounded bg-white/90" />
+        </div>
+        {playhead !== null && <div className="pointer-events-none absolute inset-y-0 z-[3] w-0.5 bg-white" style={{ left: `${pct(playhead)}%` }} />}
+      </div>
+    </div>
+  );
+}
+
 export function MontageEditor() {
   const clips = useApp((s) => s.clips);
   const addClip = useApp((s) => s.addClip);
@@ -392,6 +465,25 @@ export function MontageEditor() {
     };
   }, []);
 
+  useEffect(() => {
+    if (clips && m.items.some((i) => !byId.has(i.clip_id))) setM((x) => ({ ...x, items: x.items.filter((i) => byId.has(i.clip_id)) }));
+  }, [clips, byId, m.items]);
+  const remove = (i: number) => {
+    setM((x) => ({ ...x, items: x.items.filter((_, j) => j !== i) }));
+    setSel((s) => (s === null ? null : s === i ? (items.length > 1 ? Math.min(i, items.length - 2) : null) : s > i ? s - 1 : s));
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest("input, textarea, select, [contenteditable]")) return;
+      if ((e.key === "Delete" || e.key === "Backspace") && sel !== null && sel < items.length) {
+        e.preventDefault();
+        remove(sel);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   SLOW = m.slowmo_speed ?? 0.5;
   const set = (patch: Partial<Montage>) => setM((x) => ({ ...x, ...patch }));
   const setItem = (i: number, patch: Partial<MontageItem>) => setM((x) => ({ ...x, items: x.items.map((it, j) => (j === i ? { ...it, ...patch } : it)) }));
@@ -712,7 +804,36 @@ export function MontageEditor() {
                       drag?.moved && drag.from === i && "opacity-40",
                     )}
                   >
-                    <GripVertical className="absolute top-1 right-1 z-[1] size-3.5 text-white/70" />
+                    <GripVertical className="absolute top-1 left-1 z-[1] size-3.5 text-white/70" />
+                    <div className="absolute top-1 right-1 z-[2] flex gap-1">
+                      <button
+                        type="button"
+                        title={t("Trim")}
+                        aria-label={t("Trim")}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          jumpTo(i);
+                          document.getElementById("trim-bar")?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }}
+                        className="grid size-6 place-items-center rounded-md bg-black/70 text-white hover:bg-accent"
+                      >
+                        <Scissors className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title={t("Remove from timeline")}
+                        aria-label={t("Remove from timeline")}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          remove(i);
+                        }}
+                        className="grid size-6 place-items-center rounded-md bg-black/70 text-white hover:bg-danger"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </div>
                     {c.thumbnail && <img src={convertFileSrc(c.thumbnail)} alt="" draggable={false} className="absolute inset-0 size-full object-cover opacity-80" />}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 to-transparent" />
                     <div className="relative flex h-full flex-col justify-end p-1.5 text-white">
@@ -743,7 +864,7 @@ export function MontageEditor() {
                   <IconButton icon={ArrowLeft} label={t("Move left")} onClick={() => (move(sel!, sel! - 1), setSel(Math.max(0, sel! - 1)))} />
                   <IconButton icon={ArrowRight} label={t("Move right")} onClick={() => (move(sel!, sel! + 1), setSel(Math.min(items.length - 1, sel! + 1)))} />
                   <IconButton icon={Copy} label={t("Duplicate")} onClick={() => setM((x) => ({ ...x, items: [...x.items.slice(0, sel! + 1), { ...selected }, ...x.items.slice(sel! + 1)] }))} />
-                  <IconButton icon={Trash2} label={t("Remove")} onClick={() => (setM((x) => ({ ...x, items: x.items.filter((_, j) => j !== sel) })), setSel(null))} />
+                  <IconButton icon={Trash2} label={t("Remove from timeline")} onClick={() => remove(sel!)} />
                 </div>
               </div>
               <div className="flex flex-wrap gap-1">
@@ -751,8 +872,34 @@ export function MontageEditor() {
                   <Tag key={tg} tone="neutral">{tagLabel(tg)}</Tag>
                 ))}
               </div>
-              <Slider label={t("In")} min={0} max={selClip.duration_s} step={0.05} value={selected.in_s} fmt={(v) => `${v.toFixed(2)}s`} onChange={(v) => setItem(sel!, { in_s: Math.min(v, selected.out_s - 0.5) })} />
-              <Slider label={t("Out")} min={0} max={selClip.duration_s} step={0.05} value={selected.out_s} fmt={(v) => `${v.toFixed(2)}s`} onChange={(v) => setItem(sel!, { out_s: Math.max(v, selected.in_s + 0.5) })} />
+              <TrimBar
+                duration={selClip.duration_s}
+                value={[selected.in_s, selected.out_s]}
+                kills={selClip.kill_times ?? []}
+                playhead={cur === sel ? sourceAt(selected, Math.max(0, pos - (starts[sel!] ?? 0)))[0] : null}
+                onChange={([a, b], edge) => {
+                  setItem(sel!, { in_s: a, out_s: b });
+                  // Show the frame at the edge being dragged.
+                  const v = video.current;
+                  if (v && !playing && cur === sel) v.currentTime = edge === "in" ? a : b;
+                }}
+                onCommit={() => seekTo(starts[sel!] ?? 0)}
+              />
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="tabular text-muted">
+                  {fmtClock(selected.in_s)}.{String(Math.round((selected.in_s % 1) * 10))} – {fmtClock(selected.out_s)}.{String(Math.round((selected.out_s % 1) * 10))} · {formatDuration(itemLen(selected))}
+                </span>
+                <span className="flex gap-2">
+                  <button className="text-accent-text hover:underline" onClick={() => (jumpTo(sel!), play())}>
+                    {t("Play selection")}
+                  </button>
+                  {(selected.in_s > 0 || selected.out_s < selClip.duration_s - 0.01) && (
+                    <button className="text-muted hover:text-fg" onClick={() => setItem(sel!, { in_s: 0, out_s: Math.round(selClip.duration_s * 100) / 100 })}>
+                      {t("Reset")}
+                    </button>
+                  )}
+                </span>
+              </div>
               {(() => {
                 const kt = selClip.kill_times ?? [];
                 const baked = selClip.tags.includes("slowmo");
