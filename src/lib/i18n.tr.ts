@@ -416,4 +416,12 @@ export const tr: Record<string, string> = {
   "Clips are saved to": "Klipler buraya kaydedilir",
   "Editor videos (montages, trims) are saved to": "Düzenleyici videoları (montaj, kırpma) buraya kaydedilir",
   "Open": "Aç",
+  "Slow motion on kills": "Kill anında ağır çekim",
+  "From 2 s before each kill until 1 s after it, applied while recording": "Her kill'den 2 sn önce başlar, kill'den 1 sn sonra biter; kayıt sırasında uygulanır",
+  "Slow-motion speed": "Ağır çekim hızı",
+  "Slow motion on kills (all clips)": "Kill anında ağır çekim (tüm klipler)",
+  "Slow-mo": "Ağır çekim",
+  "This clip was recorded with kill slow motion already.": "Bu klip zaten kill ağır çekimiyle kaydedildi.",
+  "Kill moments are known for clips recorded with ClipForge 0.1.3 or newer.": "Kill anları yalnızca ClipForge 0.1.3 ve sonrası ile kaydedilen kliplerde bilinir.",
+  "Empty = every player's own crosshair is shown in their clips": "Boş = kliplerde her oyuncunun kendi crosshair'i görünür",
 };

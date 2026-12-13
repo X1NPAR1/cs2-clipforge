@@ -127,6 +127,8 @@ export interface RenderSettings {
   crosshair_code: string | null;
   output_dir: string;
   edits_dir: string;
+  kill_slowmo: boolean;
+  slowmo_speed: number;
   filename_template: string;
 }
 
@@ -179,6 +181,7 @@ export interface Clip {
   category: string;
   weapon: string;
   tags: string[];
+  kill_times?: number[];
   duration_s: number;
   width: number;
   height: number;
@@ -236,6 +239,8 @@ export interface MontageItem {
   speed: number;
   transition: string;
   transition_s: number;
+  kill_slowmo?: boolean;
+  kill_times?: number[];
 }
 
 export interface Montage {
@@ -260,6 +265,7 @@ export interface Montage {
   width: number;
   height: number;
   fps: number;
+  slowmo_speed: number;
 }
 
 export interface FaceitMatch {

@@ -124,10 +124,15 @@ function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip
       game_volume: hasMusic ? 0.45 : 1,
       music_fade_in_s: 1.5,
       music_fade_out_s: 3,
+      slowmo_speed: 0.5,
       items: x.items.map((it, i) => {
         const [tr, d] = i === 0 ? ["cut", 0.4] : i === n - 1 && n > 2 ? ["fadeblack", 0.6] : rhythm[(i - 1) % rhythm.length];
-        // Big moments get a touch of slow motion, everything else plays at full speed.
-        return { ...it, transition: tr, transition_s: d, speed: multi(clipOf(it)) ? 0.75 : 1 };
+        // Slow motion around every kill when the clip knows its kill moments; otherwise big
+        // moments get a touch of slow motion.
+        const c = clipOf(it);
+        const kt = c?.kill_times ?? [];
+        const canSlow = kt.length > 0 && !c?.tags.includes("slowmo");
+        return { ...it, transition: tr, transition_s: d, kill_times: kt, kill_slowmo: canSlow, speed: !canSlow && multi(c) ? 0.75 : 1 };
       }),
     };
   }
@@ -191,6 +196,7 @@ const blank = (): Montage => ({
   width: 1920,
   height: 1080,
   fps: 60,
+  slowmo_speed: 0.5,
 });
 
 function loadDraft(): Montage {
@@ -202,7 +208,43 @@ function loadDraft(): Montage {
   }
 }
 
-const itemLen = (i: MontageItem) => (i.out_s - i.in_s) / i.speed;
+const PRE_S = 2;
+const POST_S = 1;
+/** Same split as the exporter: slow inside [kill − 2 s, kill + 1 s] windows, normal elsewhere. */
+function speedSegments(it: MontageItem, slow: number): [number, number, number][] {
+  const kills = it.kill_slowmo ? (it.kill_times ?? []) : [];
+  const wins = kills
+    .map((k) => [Math.max(it.in_s, k - PRE_S), Math.min(it.out_s, k + POST_S)] as [number, number])
+    .filter(([a, b]) => b - a > 0.05)
+    .sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const w of wins) {
+    const l = merged[merged.length - 1];
+    if (l && w[0] <= l[1]) l[1] = Math.max(l[1], w[1]);
+    else merged.push([...w]);
+  }
+  const out: [number, number, number][] = [];
+  let t = it.in_s;
+  for (const [a, b] of merged) {
+    if (a - t > 0.05) out.push([t, a, 1]);
+    out.push([Math.max(a, t), b, slow]);
+    t = b;
+  }
+  if (it.out_s - t > 0.05 || !out.length) out.push([t, it.out_s, 1]);
+  return out;
+}
+let SLOW = 0.5;
+const itemLen = (i: MontageItem) => speedSegments(i, SLOW).reduce((acc, [a, b, s]) => acc + (b - a) / s, 0) / i.speed;
+/** Source time and playback rate at `local` seconds into the item's output. */
+function sourceAt(it: MontageItem, local: number): [number, number] {
+  let acc = 0;
+  for (const [a, b, s] of speedSegments(it, SLOW)) {
+    const d = (b - a) / (s * it.speed);
+    if (local <= acc + d) return [a + (local - acc) * s * it.speed, s * it.speed];
+    acc += d;
+  }
+  return [it.out_s, it.speed];
+}
 function totalLength(m: Montage): number {
   return m.items.reduce((acc, it, i) => {
     const len = itemLen(it);
@@ -350,12 +392,25 @@ export function MontageEditor() {
     };
   }, []);
 
+  SLOW = m.slowmo_speed ?? 0.5;
   const set = (patch: Partial<Montage>) => setM((x) => ({ ...x, ...patch }));
   const setItem = (i: number, patch: Partial<MontageItem>) => setM((x) => ({ ...x, items: x.items.map((it, j) => (j === i ? { ...it, ...patch } : it)) }));
   const add = (c: Clip) => {
     setM((x) => ({
       ...x,
-      items: [...x.items, { clip_id: c.id, in_s: 0, out_s: Math.round(c.duration_s * 100) / 100, speed: 1, transition: x.items.length ? "fade" : "cut", transition_s: 0.4 }],
+      items: [
+        ...x.items,
+        {
+          clip_id: c.id,
+          in_s: 0,
+          out_s: Math.round(c.duration_s * 100) / 100,
+          speed: 1,
+          transition: x.items.length ? "fade" : "cut",
+          transition_s: 0.4,
+          kill_slowmo: false,
+          kill_times: c.kill_times ?? [],
+        },
+      ],
     }));
     setSel(m.items.length);
   };
@@ -384,14 +439,14 @@ export function MontageEditor() {
     const it = items[i];
     const c = it && byId.get(it.clip_id);
     if (!v || !it || !c) return;
-    const want = Math.min(it.out_s, it.in_s + Math.max(0, t - starts[i]) * it.speed);
+    const [want, rate] = sourceAt(it, Math.max(0, t - starts[i]));
     const src = convertFileSrc(c.path);
     if (v.dataset.clip !== `${i}:${c.id}`) {
       v.dataset.clip = `${i}:${c.id}`;
       if (v.getAttribute("src") !== src) v.src = src;
       force = true;
     }
-    v.playbackRate = it.speed;
+    if (Math.abs(v.playbackRate - rate) > 0.001) v.playbackRate = rate;
     if (force || Math.abs(v.currentTime - want) > 0.3) {
       if (v.readyState >= 1) v.currentTime = want;
       else v.onloadedmetadata = () => ((v.currentTime = want), (v.onloadedmetadata = null));
@@ -665,6 +720,7 @@ export function MontageEditor() {
                       <p className="tabular text-[10px] text-white/70">
                         {formatDuration(itemLen(it))}
                         {it.speed !== 1 && <span className="ml-1 rounded bg-accent px-1">{it.speed}×</span>}
+                        {it.kill_slowmo && <span className="ml-1 rounded bg-warning/80 px-1 text-black">{t("Slow-mo")}</span>}
                       </p>
                     </div>
                   </div>
@@ -697,6 +753,25 @@ export function MontageEditor() {
               </div>
               <Slider label={t("In")} min={0} max={selClip.duration_s} step={0.05} value={selected.in_s} fmt={(v) => `${v.toFixed(2)}s`} onChange={(v) => setItem(sel!, { in_s: Math.min(v, selected.out_s - 0.5) })} />
               <Slider label={t("Out")} min={0} max={selClip.duration_s} step={0.05} value={selected.out_s} fmt={(v) => `${v.toFixed(2)}s`} onChange={(v) => setItem(sel!, { out_s: Math.max(v, selected.in_s + 0.5) })} />
+              {(() => {
+                const kt = selClip.kill_times ?? [];
+                const baked = selClip.tags.includes("slowmo");
+                return (
+                  <Field label={t("Slow motion on kills")}>
+                    <Switch
+                      label={t("Slow motion on kills")}
+                      checked={!!selected.kill_slowmo}
+                      disabled={!kt.length || baked}
+                      onChange={(v) => setItem(sel!, { kill_slowmo: v, kill_times: kt })}
+                    />
+                  </Field>
+                );
+              })()}
+              {(selClip.tags.includes("slowmo") || !(selClip.kill_times ?? []).length) && (
+                <p className="text-[11px] text-faint">
+                  {selClip.tags.includes("slowmo") ? t("This clip was recorded with kill slow motion already.") : t("Kill moments are known for clips recorded with ClipForge 0.1.3 or newer.")}
+                </p>
+              )}
               <Field label={t("Speed")}>
                 <Select label={t("Speed")} className="w-28" value={String(selected.speed)} onChange={(v) => setItem(sel!, { speed: Number(v) })} options={SPEEDS.map((s) => ({ value: s, label: Number(s) < 1 ? `${s}× ${t("slow-mo")}` : `${s}×` }))} />
               </Field>
@@ -783,6 +858,25 @@ export function MontageEditor() {
                 {t("Reset color")}
               </button>
             )}
+            <Field label={t("Slow motion on kills (all clips)")}>
+              <Switch
+                label={t("Slow motion on kills (all clips)")}
+                checked={items.length > 0 && items.every((it) => it.kill_slowmo || !(byId.get(it.clip_id)?.kill_times ?? []).length || byId.get(it.clip_id)?.tags.includes("slowmo"))}
+                onChange={(v) =>
+                  setM((x) => ({
+                    ...x,
+                    items: x.items.map((it) => {
+                      const c = byId.get(it.clip_id);
+                      const kt = c?.kill_times ?? [];
+                      return { ...it, kill_times: kt, kill_slowmo: v && kt.length > 0 && !c?.tags.includes("slowmo") };
+                    }),
+                  }))
+                }
+              />
+            </Field>
+            <Field label={t("Slow-motion speed")}>
+              <Select label={t("Slow-motion speed")} className="w-24" value={String(m.slowmo_speed ?? 0.5)} onChange={(v) => set({ slowmo_speed: Number(v) })} options={["0.25", "0.5", "0.75"].map((v) => ({ value: v, label: `${v}×` }))} />
+            </Field>
             <Field label={t("Cinematic bars")}>
               <Switch label={t("Cinematic bars")} checked={m.letterbox} onChange={(letterbox) => set({ letterbox })} />
             </Field>

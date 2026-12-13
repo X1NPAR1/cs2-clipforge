@@ -167,7 +167,21 @@ export function Settings() {
           <Field label={t("Kill feed: only the highlighted player")} hint={t("Other players' kills are filtered out")}>
             <Switch label={t("Only highlighted player")} checked={r.killfeed_player_only} onChange={(killfeed_player_only) => update((s) => ({ ...s, render: { ...s.render, killfeed_player_only } }))} />
           </Field>
-          <Field label={t("Crosshair share code")} hint={t("Empty = use CS2's crosshair for the demo")}>
+          <Field label={t("Slow motion on kills")} hint={t("From 2 s before each kill until 1 s after it, applied while recording")}>
+            <div className="flex items-center gap-2">
+              {r.kill_slowmo && (
+                <Select
+                  label={t("Slow-motion speed")}
+                  className="w-24"
+                  value={String(r.slowmo_speed)}
+                  onChange={(v) => update((s) => ({ ...s, render: { ...s.render, slowmo_speed: Number(v) } }))}
+                  options={["0.25", "0.5", "0.75"].map((v) => ({ value: v, label: `${v}×` }))}
+                />
+              )}
+              <Switch label={t("Slow motion on kills")} checked={r.kill_slowmo} onChange={(v) => update((s) => ({ ...s, render: { ...s.render, kill_slowmo: v } }))} />
+            </div>
+          </Field>
+          <Field label={t("Crosshair share code")} hint={t("Empty = every player's own crosshair is shown in their clips")}>
             <input
               value={r.crosshair_code ?? ""}
               placeholder={t("CSGO-xxxxx-xxxxx-…")}

@@ -72,6 +72,9 @@ pub struct Clip {
     pub category: String,
     pub weapon: String,
     pub tags: Vec<String>,
+    /// Kill moments in seconds from the clip start (used for slow motion and thumbnails).
+    #[serde(default)]
+    pub kill_times: Vec<f64>,
     pub duration_s: f64,
     pub width: u32,
     pub height: u32,
@@ -407,7 +410,20 @@ fn execute(
             }
         });
         let thumb = match_dir.join("Thumbnails").join(format!("{stem}.jpg"));
-        let kill_offset = c.kill_ticks.first().map(|t| (*t - c.start_tick) as f64 / parsed.data.tick_rate).unwrap_or(planned / 2.0);
+        let mut kill_times: Vec<f64> = c.kill_ticks.iter().map(|t| (*t - c.start_tick) as f64 / parsed.data.tick_rate).filter(|t| *t >= 0.0).collect();
+        let mut tags = c.tags.clone();
+        // Optional slow motion around each kill, baked into the recorded clip.
+        let result = result.and_then(|p| {
+            if !req.render.kill_slowmo || kill_times.is_empty() {
+                return Ok(p);
+            }
+            let segs = media::speed_segments(0.0, p.duration_s, &kill_times, req.render.slowmo_speed);
+            media::apply_slowmo(&tools.ffmpeg, &out, &segs, p.has_audio, &req.render, &encoder)?;
+            kill_times = kill_times.iter().map(|t| media::remap_time(&segs, *t)).collect();
+            tags.push("slowmo".into());
+            media::probe(&tools.ffmpeg, &out)
+        });
+        let kill_offset = kill_times.first().copied().unwrap_or(planned / 2.0);
         let clip = match result {
             Ok(p) => Clip {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -421,7 +437,8 @@ fn execute(
                 round: c.round,
                 category: c.category.clone(),
                 weapon: c.weapon.clone(),
-                tags: c.tags.clone(),
+                tags: tags.clone(),
+                kill_times: kill_times.clone(),
                 duration_s: p.duration_s,
                 width: p.width,
                 height: p.height,
@@ -447,6 +464,7 @@ fn execute(
                     category: c.category.clone(),
                     weapon: c.weapon.clone(),
                     tags: c.tags.clone(),
+                    kill_times: vec![],
                     duration_s: planned,
                     width: req.render.width,
                     height: req.render.height,
@@ -499,6 +517,7 @@ fn execute(
             category: "recap".into(),
             weapon: String::new(),
             tags: vec!["recap".into()],
+            kill_times: vec![],
             duration_s: p.duration_s,
             width: p.width,
             height: p.height,

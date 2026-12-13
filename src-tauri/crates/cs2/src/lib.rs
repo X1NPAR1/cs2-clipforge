@@ -192,7 +192,12 @@ pub fn build_cfgs(cfg: &SessionConfig, session_id: &str) -> Vec<(String, String)
 
     for (i, s) in cfg.segments.iter().enumerate() {
         let seek = (s.start_tick - sec(2.0)).max(130);
-        let xhair = cfg.crosshair_code.as_deref().map(|c| format!("; apply_crosshair_code {}", c.replace(['"', ';'], ""))).unwrap_or_default();
+        // No code set: show every spectated player's own crosshair (as in their game).
+        // With a code: hide observed crosshairs and draw the chosen one for every POV.
+        let xhair = match cfg.crosshair_code.as_deref() {
+            Some(c) => format!("; cl_show_observer_crosshair 0; apply_crosshair_code {}", c.replace(['"', ';'], "")),
+            None => "; cl_show_observer_crosshair 2".to_string(),
+        };
         let lock = format!("spec_mode 1; spec_player {}; spec_show_xray 0; {hud}{xhair}", quote(&s.spec_target));
         let next = if i + 1 < cfg.segments.len() { format!("exec clipforge_{session_id}_{}", i + 1) } else { "quit".into() };
         let name = cfg.out_dir.join(&s.name).display().to_string().replace('\\', "/");

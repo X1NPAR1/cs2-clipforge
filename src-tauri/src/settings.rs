@@ -44,6 +44,12 @@ pub struct RenderSettings {
     /// Where editor output (montages, trims) is saved; empty = "<output_dir>\Edits".
     #[serde(default)]
     pub edits_dir: String,
+    /// Slow motion from 2 s before each kill to 1 s after it, applied while recording.
+    #[serde(default)]
+    pub kill_slowmo: bool,
+    /// Speed inside the slow-motion window (0.25 … 0.75).
+    #[serde(default = "half")]
+    pub slowmo_speed: f64,
     pub filename_template: String,
 }
 
@@ -84,6 +90,9 @@ impl RenderSettings {
             if !crate::crosshair::is_share_code(code) {
                 return Err(AppError::user("Crosshair code must look like CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx."));
             }
+        }
+        if !(0.2..=0.8).contains(&self.slowmo_speed) {
+            return Err(AppError::user("Slow-motion speed must be between 0.25× and 0.75×."));
         }
         if self.output_dir.trim().is_empty() {
             return Err(AppError::user("Choose an output folder."));
@@ -126,6 +135,8 @@ impl AppSettings {
                 crosshair_code: None,
                 output_dir: format!("{videos_dir}\\CS2 ClipForge"),
                 edits_dir: String::new(),
+                kill_slowmo: false,
+                slowmo_speed: 0.5,
                 filename_template: "{date}_{map}_R{round}_{category}_{pov}_{player}".into(),
             },
             check_updates: true,
@@ -185,4 +196,8 @@ impl RenderSettings {
             std::path::PathBuf::from(self.edits_dir.trim())
         }
     }
+}
+
+fn half() -> f64 {
+    0.5
 }

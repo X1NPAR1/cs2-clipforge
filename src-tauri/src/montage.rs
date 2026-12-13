@@ -23,6 +23,18 @@ pub struct MontageItem {
     /// Transition from the previous item into this one (ignored for the first item).
     pub transition: String,
     pub transition_s: f64,
+    /// Slow motion from 2 s before to 1 s after each kill in `kill_times` (clip seconds).
+    #[serde(default)]
+    pub kill_slowmo: bool,
+    #[serde(default)]
+    pub kill_times: Vec<f64>,
+}
+
+impl MontageItem {
+    fn segments(&self, slow: f64) -> Vec<(f64, f64, f64)> {
+        let kills: &[f64] = if self.kill_slowmo { &self.kill_times } else { &[] };
+        crate::media::speed_segments(self.in_s, self.out_s, kills, slow)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -60,6 +72,13 @@ pub struct Montage {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// Speed inside kill slow-motion windows.
+    #[serde(default = "half")]
+    pub slowmo_speed: f64,
+}
+
+fn half() -> f64 {
+    0.5
 }
 
 fn one() -> f64 {
@@ -107,23 +126,16 @@ pub fn validate(m: &Montage) -> Result<(), String> {
     if !(-100.0..=100.0).contains(&m.temperature) || !(0.0..=2.0).contains(&m.saturation) || !(0.0..=2.0).contains(&m.contrast) || !(-0.3..=0.3).contains(&m.brightness) {
         return Err("Colour adjustments are out of range.".into());
     }
+    if !(0.2..=0.8).contains(&m.slowmo_speed) {
+        return Err("Slow-motion speed must be between 0.25× and 0.75×.".into());
+    }
     if !(0.0..=2.0).contains(&m.music_volume) || !(0.0..=2.0).contains(&m.game_volume) {
         return Err("Volumes must be between 0 and 200 %.".into());
     }
     Ok(())
 }
 
-fn atempo(speed: f64) -> String {
-    // atempo accepts 0.5–2.0 per instance; chain for slower speeds.
-    let mut s = speed;
-    let mut parts = vec![];
-    while s < 0.5 {
-        parts.push("atempo=0.5".to_string());
-        s /= 0.5;
-    }
-    parts.push(format!("atempo={s:.4}"));
-    parts.join(",")
-}
+use crate::media::atempo;
 
 fn look_filter(look: &str) -> Option<&'static str> {
     Some(match look {
@@ -155,7 +167,7 @@ fn drawtext_escape(s: &str) -> String {
 
 /// Output length of each item and of the whole montage after transitions overlap.
 pub fn timeline(m: &Montage) -> (Vec<f64>, f64) {
-    let lens: Vec<f64> = m.items.iter().map(|i| (i.out_s - i.in_s) / i.speed).collect();
+    let lens: Vec<f64> = m.items.iter().map(|i| crate::media::segments_len(&i.segments(m.slowmo_speed)) / i.speed).collect();
     let mut total = 0.0;
     for (i, l) in lens.iter().enumerate() {
         total += l;
@@ -191,10 +203,13 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     let (w, h, fps) = (m.width, m.height, m.fps);
     let mut g: Vec<String> = vec![];
     for (i, it) in m.items.iter().enumerate() {
-        g.push(format!(
-            "[{i}:v]trim=start={:.3}:end={:.3},setpts=(PTS-STARTPTS)/{:.4},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}]",
-            it.in_s, it.out_s, it.speed
-        ));
+        let post = format!(",scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p");
+        let segs = it.segments(m.slowmo_speed);
+        if segs.len() > 1 {
+            g.extend(crate::media::ramp_graph(i, &segs, it.speed, inputs[i].has_audio, &post, &format!("v{i}"), &format!("a{i}")));
+            continue;
+        }
+        g.push(format!("[{i}:v]trim=start={:.3}:end={:.3},setpts=(PTS-STARTPTS)/{:.4}{post}[v{i}]", it.in_s, it.out_s, it.speed));
         if inputs[i].has_audio {
             g.push(format!(
                 "[{i}:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS,{},aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]",
@@ -306,7 +321,7 @@ mod tests {
     use super::*;
 
     fn item(tr: &str, speed: f64) -> MontageItem {
-        MontageItem { clip_id: "c".into(), in_s: 1.0, out_s: 7.0, speed, transition: tr.into(), transition_s: 0.5 }
+        MontageItem { clip_id: "c".into(), in_s: 1.0, out_s: 7.0, speed, transition: tr.into(), transition_s: 0.5, kill_slowmo: false, kill_times: vec![] }
     }
 
     fn montage(items: Vec<MontageItem>) -> Montage {
@@ -332,6 +347,7 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: 60,
+            slowmo_speed: 0.5,
         }
     }
 
@@ -370,6 +386,20 @@ mod tests {
         let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(g.contains("atrim=duration=3.000"), "3 s of music for a 6 s montage");
         assert!(g.contains("afade=t=out:st=1.500:d=1.500"));
+    }
+
+    #[test]
+    fn kill_slowmo_lengthens_the_item_and_splits_the_input() {
+        let mut it = item("cut", 1.0);
+        it.kill_slowmo = true;
+        it.kill_times = vec![4.0];
+        let m = montage(vec![it]);
+        let (lens, _) = timeline(&m);
+        // 1–2 normal, 2–5 at 0.5× (6 s), 5–7 normal: 1 + 6 + 2.
+        assert!((lens[0] - 9.0).abs() < 1e-9);
+        let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true }], None, None, Path::new("o.mp4"));
+        let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(g.contains("[0:v]split=3") && g.contains("concat=n=3:v=1:a=1[v0][a0]"));
     }
 
     #[test]
@@ -443,7 +473,7 @@ mod render_check {
     fn print_args() {
         let dir = std::env::var("MONTAGE_DIR").unwrap();
         let d = Path::new(&dir);
-        let it = |tr: &str| MontageItem { clip_id: "c".into(), in_s: 0.0, out_s: 6.0, speed: 1.0, transition: tr.into(), transition_s: 0.6 };
+        let it = |tr: &str| MontageItem { clip_id: "c".into(), in_s: 0.0, out_s: 6.0, speed: 1.0, transition: tr.into(), transition_s: 0.6, kill_slowmo: true, kill_times: vec![3.0] };
         let mut m = tests_support::montage(vec![it("cut"), it("fadeblack")]);
         m.fade_in_s = 1.0;
         m.fade_out_s = 2.0;
@@ -463,7 +493,7 @@ mod tests_support {
         Montage {
             title: "t".into(), items, music: None, music_start_s: 0.0, music_end_s: None, music_fade_in_s: 0.0, music_fade_out_s: 0.0,
             temperature: 0.0, saturation: 1.0, contrast: 1.0, brightness: 0.0, music_volume: 0.8, game_volume: 1.0, look: "none".into(),
-            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60,
+            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5,
         }
     }
 }
