@@ -71,9 +71,31 @@ export function Settings() {
           <Field label={t("Check for updates on launch")} hint={t("Uses GitHub Releases; updates are signature-verified")}>
             <Switch label={t("Check for updates")} checked={settings.check_updates} onChange={(check_updates) => update((s) => ({ ...s, check_updates }))} />
           </Field>
-          <Field label={t("Updates")} hint={upd ? upd.message : `Current version ${__APP_VERSION__}`}>
-            <Button size="sm" loading={upd?.state === "checking"} onClick={() => checkForUpdates(setUpd, true)}>{t("Check now")}</Button>
+          <Field label={t("Install updates automatically")} hint={t("When an update is found at launch it is downloaded and installed right away")}>
+            <Switch label={t("Install updates automatically")} checked={!!settings.auto_update} onChange={(auto_update) => update((s) => ({ ...s, auto_update }))} />
           </Field>
+          <Field label={t("Updates")} hint={upd ? upd.message : t("Current version {v}", { v: __APP_VERSION__ })}>
+            {upd?.state === "available" ? (
+              <Button size="sm" variant="primary" icon={Download} onClick={() => upd.install().catch((e) => setUpd({ state: "error", message: errorMessage(e) }))}>
+                {t("Update now")}
+              </Button>
+            ) : (
+              <Button size="sm" loading={upd?.state === "checking" || upd?.state === "downloading"} onClick={() => checkForUpdates(setUpd, true)}>
+                {t("Check now")}
+              </Button>
+            )}
+          </Field>
+          {upd?.state === "downloading" && (
+            <div className="h-1.5 overflow-hidden rounded bg-s2">
+              <div className="h-full bg-accent" style={{ width: `${Math.round(upd.progress * 100)}%` }} />
+            </div>
+          )}
+          {upd?.state === "available" && upd.notes && (
+            <div className="mt-1 rounded-lg border border-line bg-s2 p-2.5 text-[12px] whitespace-pre-line">
+              <p className="mb-1 font-medium">{t("What's new")}</p>
+              {upd.notes}
+            </div>
+          )}
         </Card>
         <Card className="p-4">
           <h2 className="mb-1 text-[15px] font-semibold">{t("Timing")}</h2>

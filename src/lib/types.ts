@@ -139,6 +139,7 @@ export interface AppSettings {
   plan: PlanSettings;
   render: RenderSettings;
   check_updates: boolean;
+  auto_update?: boolean;
 }
 
 export type JobState =

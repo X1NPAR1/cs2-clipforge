@@ -26,6 +26,12 @@ function UpdateBanner({ status, onClose }: { status: UpdateStatus; onClose: () =
         {status.state === "available" && <button aria-label={t("Dismiss")} onClick={onClose} className="text-muted hover:text-fg"><X className="size-4" /></button>}
       </div>
       <p className="mt-1 text-[13px] text-muted">{status.message}</p>
+      {status.state === "available" && status.notes && (
+        <div className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-line bg-s2 p-2 text-[12px] whitespace-pre-line">
+          <p className="mb-1 font-medium">{t("What's new")}</p>
+          {status.notes}
+        </div>
+      )}
       {status.state === "available" && <Button variant="primary" icon={Download} className="mt-3 w-full" onClick={status.install}>{t("Install and restart")}</Button>}
       {status.state === "downloading" && <div className="mt-3"><Progress value={status.progress} /></div>}
     </div>
@@ -43,7 +49,14 @@ export default function App() {
 
   useEffect(() => {
     loadSettings().then(() => {
-      if (useApp.getState().settings?.check_updates) checkForUpdates(setUpdate);
+      const st = useApp.getState().settings;
+      // Auto update installs at launch; otherwise a found update is announced with its notes.
+      if (st?.auto_update)
+        checkForUpdates((u) => {
+          setUpdate(u);
+          if (u.state === "available") u.install().catch(() => {});
+        });
+      else if (st?.check_updates) checkForUpdates(setUpdate);
     });
     loadMatches();
     loadJobs();

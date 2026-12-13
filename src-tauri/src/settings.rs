@@ -111,6 +111,9 @@ pub struct AppSettings {
     pub plan: PlanSettings,
     pub render: RenderSettings,
     pub check_updates: bool,
+    /// Install updates found at launch without asking.
+    #[serde(default)]
+    pub auto_update: bool,
 }
 
 impl AppSettings {
@@ -140,6 +143,7 @@ impl AppSettings {
                 filename_template: "{date}_{map}_R{round}_{category}_{pov}_{player}".into(),
             },
             check_updates: true,
+            auto_update: false,
         }
     }
 

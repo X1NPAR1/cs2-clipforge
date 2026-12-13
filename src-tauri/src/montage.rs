@@ -405,7 +405,9 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         g.push(format!("[{alab}]{}[game]", af.join(",")));
         // The chosen range may be shorter than the montage; then the music simply ends (faded).
         let off = m.music_offset_s.max(0.0).min((total - 0.5).max(0.0));
-        let music_len = m.music_end_s.map(|e| (e - m.music_start_s).max(0.0)).unwrap_or(f64::MAX).min(total - off);
+        // With an ending (scoreboards), the music is fully faded out when the clips end.
+        let music_end = if m.scoreboards.is_empty() { total } else { clips_length(m) };
+        let music_len = m.music_end_s.map(|e| (e - m.music_start_s).max(0.0)).unwrap_or(f64::MAX).min((music_end - off).max(0.5));
         let mut mf = vec![
             format!("atrim=duration={music_len:.3}"),
             "asetpts=PTS-STARTPTS".into(),

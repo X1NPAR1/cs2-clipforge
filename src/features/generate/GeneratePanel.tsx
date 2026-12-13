@@ -129,7 +129,7 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
   return (
     <Card className="flex h-full min-h-0 flex-col">
       <CardHeader title={t("Clip Settings")} subtitle={match ? undefined : t("Select a match to configure clips")} />
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+      <div className="@container min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pb-4">
         {match && (
           <div className="relative mb-5 h-28 overflow-hidden rounded-xl border border-line">
             <div className="absolute inset-0"><MapTile map={match.map} className="size-full rounded-none border-0 [&>span]:hidden" /></div>
@@ -152,7 +152,7 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
         {!match ? (
           <p className="py-10 text-center text-[13px] text-muted">{t("Import or select a match on the left.")}</p>
         ) : (
-          <div className="grid grid-cols-1 gap-5 2xl:grid-cols-[1.15fr_1fr]">
+          <div className="grid grid-cols-1 gap-5 @5xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] [&>*]:min-w-0">
             <div className="space-y-5">
               {recap ? (
                 <section className="rounded-xl border border-accent/40 bg-accent-soft p-3">

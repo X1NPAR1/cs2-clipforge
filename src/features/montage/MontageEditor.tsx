@@ -34,7 +34,7 @@ import { api, errorMessage } from "../../lib/ipc";
 import type { Clip, ExtMedia, Montage, MontageItem, TextLayer } from "../../lib/types";
 import { beatSync } from "./beatsync";
 import { Tracks } from "./Tracks";
-import { renderScoreboard } from "./scoreboard";
+import { renderEsportsScenes, type MapResult } from "./esports";
 import { YoutubeSuggest } from "../ai/YoutubeSuggest";
 
 const TRANSITIONS = [
@@ -214,15 +214,16 @@ const blank = (): Montage => ({
   slowmo_speed: 0.5,
   scoreboards: [],
   scoreboard_on: false,
-  scoreboard_s: 5,
+  scoreboard_s: 3,
   music_offset_s: 0,
   texts: [],
   media: [],
 });
 
-function loadDraft(): Montage {
+export const DEFAULT_DRAFT = DRAFT_KEY;
+function loadDraft(key: string): Montage {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return blank();
     const d: Montage = { ...blank(), ...JSON.parse(raw) };
     // Older drafts kept the title card in `intro_text`; it is a text layer now.
@@ -470,13 +471,13 @@ function extClip(x: ExtMedia): Clip {
   };
 }
 
-export function MontageEditor() {
+export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
   const clips = useApp((s) => s.clips);
   const addClip = useApp((s) => s.addClip);
   const ready = useMemo(() => (clips ?? []).filter((c) => c.status === "completed" && c.category !== "montage"), [clips]);
   const libById = useMemo(() => new Map((clips ?? []).map((c) => [c.id, c])), [clips]);
 
-  const [m, setM] = useState<Montage>(loadDraft);
+  const [m, setM] = useState<Montage>(() => loadDraft(draftKey));
   // Outside footage behaves like a library clip everywhere in the editor.
   const byId = useMemo(() => {
     const map = new Map(libById);
@@ -506,7 +507,7 @@ export function MontageEditor() {
   const items = m.items.filter((i) => byId.has(i.clip_id));
   useEffect(() => {
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(m));
+      localStorage.setItem(draftKey, JSON.stringify(m));
     } catch {
       /* storage unavailable: the draft just is not kept */
     }
@@ -587,19 +588,19 @@ export function MontageEditor() {
     if (!m.scoreboard_on || !matchOrder.length) return setBoards([]);
     let live = true;
     (async () => {
-      const out: string[] = [];
+      const maps: MapResult[] = [];
       for (const id of matchOrder) {
         try {
           const [detail, stats] = await Promise.all([api.getMatch(id), api.matchStats(id)]);
-          // Highlight the player whose POV appears most in this map's clips.
-          const names = items.map((it) => byId.get(it.clip_id)).filter((c) => c?.match_id === id && c.pov === "user").map((c) => c!.pov_name);
-          const top = names.sort((a, b) => names.filter((n) => n === b).length - names.filter((n) => n === a).length)[0] ?? null;
-          out.push(renderScoreboard(detail, stats, top));
+          maps.push({ detail, stats });
         } catch {
-          /* match removed from the library: no board for it */
+          /* match removed from the library: no scenes for it */
         }
       }
-      if (live) setBoards(out);
+      // Highlight the player whose POV appears most in the montage.
+      const names = items.map((it) => byId.get(it.clip_id)).filter((c) => c?.match_id && c.pov === "user").map((c) => c!.pov_name);
+      const top = names.sort((a, b) => names.filter((n) => n === b).length - names.filter((n) => n === a).length)[0] ?? null;
+      if (live) setBoards(renderEsportsScenes(maps, top));
     })();
     return () => {
       live = false;
@@ -650,7 +651,7 @@ export function MontageEditor() {
     const off = m.music_offset_s ?? 0;
     const lt = t - off;
     const range = m.music_end_s !== null ? m.music_end_s - m.music_start_s : Infinity;
-    const mlen = Math.min(range, total - off);
+    const mlen = Math.min(range, (m.scoreboard_on && boards.length ? clipsTotal : total) - off);
     if (lt < 0 || lt >= mlen) {
       if (!a.paused) a.pause();
       a.volume = 0;
@@ -1300,12 +1301,12 @@ export function MontageEditor() {
             <Field label={t("Slow-motion speed")}>
               <Select label={t("Slow-motion speed")} className="w-24" value={String(m.slowmo_speed ?? 0.5)} onChange={(v) => set({ slowmo_speed: Number(v) })} options={["0.25", "0.5", "0.75"].map((v) => ({ value: v, label: `${v}×` }))} />
             </Field>
-            <Field label={t("Final scoreboard after the clips")}>
-              <Switch label={t("Final scoreboard after the clips")} checked={!!m.scoreboard_on} onChange={(v) => set({ scoreboard_on: v })} />
+            <Field label={t("E-sports ending (scoreboards, result, MVP, top 10)")}>
+              <Switch label={t("E-sports ending (scoreboards, result, MVP, top 10)")} checked={!!m.scoreboard_on} onChange={(v) => set({ scoreboard_on: v })} />
             </Field>
             {m.scoreboard_on && (
               <>
-                <Slider label={t("Each scoreboard stays")} min={3} max={10} step={0.5} value={m.scoreboard_s} fmt={(v) => `${v}s`} onChange={(v) => set({ scoreboard_s: v })} />
+                <Slider label={t("Each scene stays")} min={3} max={10} step={0.5} value={m.scoreboard_s} fmt={(v) => `${v}s`} onChange={(v) => set({ scoreboard_s: v })} />
                 <p className="text-[11px] text-muted">
                   {matchOrder.length
                     ? t("{n} map(s) in timeline order: {maps}", { n: matchOrder.length, maps: matchOrder.map((id) => mapName(items.map((it) => byId.get(it.clip_id)).find((c) => c?.match_id === id)?.map ?? "")).join(" → ") })

@@ -1,5 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { FolderOpen, Save, Scissors } from "lucide-react";
+import { Film, FolderOpen, Plus, Save, Scissors, X } from "lucide-react";
 import { VideoPlayer, type VideoPlayerHandle } from "../components/VideoPlayer";
 import type { Clip } from "../lib/types";
 import { useEffect, useRef, useState } from "react";
@@ -9,16 +9,91 @@ import { Button, Card, EmptyState, ErrorBanner, Select } from "../components/ui"
 import { formatDuration } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
 import { t } from "../lib/i18n";
-import { MontageEditor } from "../features/montage/MontageEditor";
+import { DEFAULT_DRAFT, MontageEditor } from "../features/montage/MontageEditor";
+
+const PROJECTS_KEY = "clipforge.montage.projects";
+interface Project {
+  key: string;
+  name: string;
+}
+interface Projects {
+  active: string;
+  list: Project[];
+}
+function loadProjects(): Projects {
+  try {
+    const p = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "null") as Projects | null;
+    if (p?.list?.length) return p;
+  } catch {
+    /* fall through */
+  }
+  // The draft from before projects existed becomes the first one.
+  return { active: DEFAULT_DRAFT, list: [{ key: DEFAULT_DRAFT, name: "1" }] };
+}
+function saveProjects(p: Projects) {
+  try {
+    localStorage.setItem(PROJECTS_KEY, JSON.stringify(p));
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 export function Editor() {
   const [tab, setTab] = useState<"montage" | "trim">(() => (useApp.getState().editorClipId ? "trim" : "montage"));
+  const [projects, setProjectsState] = useState<Projects>(loadProjects);
+  const [showMine, setShowMine] = useState(false);
+  const setProjects = (p: Projects) => {
+    saveProjects(p);
+    setProjectsState(p);
+  };
+  const addProject = () => {
+    const n = Math.max(0, ...projects.list.map((p) => Number(p.name) || 0)) + 1;
+    const key = `clipforge.montage.p-${Date.now().toString(36)}`;
+    setProjects({ active: key, list: [...projects.list, { key, name: String(n) }] });
+    setTab("montage");
+  };
+  const closeProject = (key: string) => {
+    if (projects.list.length < 2 || !window.confirm(t("Close this montage? Its timeline is removed; exported videos stay."))) return;
+    const list = projects.list.filter((p) => p.key !== key);
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+    setProjects({ active: projects.active === key ? list[list.length - 1].key : projects.active, list });
+  };
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageTitle
         title={t("Editor")}
         subtitle={tab === "montage" ? t("Build a frag movie: order clips, add transitions, slow-mo, music and a color look.") : t("Trimming saves a new file; the original is kept.")}
         actions={
+          <div className="flex items-center gap-2">
+          {tab === "montage" && (
+            <div className="flex max-w-[520px] items-center gap-1 overflow-x-auto rounded-lg border border-line bg-s2 p-1">
+              {projects.list.map((p) => (
+                <span
+                  key={p.key}
+                  className={projects.active === p.key ? "flex h-8 shrink-0 items-center rounded-md bg-s1 pl-3 text-[13px] font-medium shadow" : "flex h-8 shrink-0 items-center rounded-md pl-3 text-[13px] text-muted hover:text-fg"}
+                >
+                  <button onClick={() => setProjects({ ...projects, active: p.key })}>{t("Montage {n}", { n: p.name })}</button>
+                  {projects.list.length > 1 ? (
+                    <button aria-label={t("Close montage")} title={t("Close montage")} onClick={() => closeProject(p.key)} className="ml-1 grid size-6 place-items-center rounded text-muted hover:text-danger">
+                      <X className="size-3.5" />
+                    </button>
+                  ) : (
+                    <span className="w-3" />
+                  )}
+                </span>
+              ))}
+              <button aria-label={t("New montage")} title={t("New montage")} onClick={addProject} className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-s1 hover:text-accent">
+                <Plus className="size-4" />
+              </button>
+            </div>
+          )}
+          <Button size="sm" icon={Film} onClick={() => setShowMine(true)}>
+            {t("My montages")}
+          </Button>
           <div role="tablist" className="flex gap-1 rounded-lg border border-line bg-s2 p-1">
             {(["montage", "trim"] as const).map((k) => (
               <button
@@ -32,9 +107,11 @@ export function Editor() {
               </button>
             ))}
           </div>
+          </div>
         }
       />
-      {tab === "montage" ? <MontageEditor /> : <TrimEditor />}
+      {tab === "montage" ? <MontageEditor key={projects.active} draftKey={projects.active} /> : <TrimEditor />}
+      {showMine && <MyMontages onClose={() => setShowMine(false)} />}
     </div>
   );
 }
@@ -156,6 +233,66 @@ function TrimEditor() {
           </>
         )}
       </Card>
+    </div>
+  );
+}
+
+/** Every exported montage, newest first, with a player. */
+function MyMontages({ onClose }: { onClose: () => void }) {
+  const clips = useApp((s) => s.clips);
+  const list = (clips ?? []).filter((c) => c.category === "montage" && c.status === "completed").sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const [cur, setCur] = useState<Clip | null>(list[0] ?? null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-6" onClick={onClose}>
+      <div className="flex h-full max-h-[820px] w-full max-w-[1300px] flex-col rounded-xl border border-line bg-s1 p-4" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[17px] font-semibold">{t("My montages")}</h2>
+          <Button size="sm" variant="ghost" icon={X} onClick={onClose}>
+            {t("Close")}
+          </Button>
+        </div>
+        {list.length === 0 ? (
+          <p className="py-16 text-center text-[13px] text-muted">{t("No exported montages yet.")}</p>
+        ) : (
+          <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)] gap-4">
+            <div className="min-h-0 space-y-1.5 overflow-y-auto pr-1">
+              {list.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setCur(c)}
+                  className={`flex w-full items-center gap-2 rounded-lg border p-1.5 text-left ${cur?.id === c.id ? "border-accent" : "border-line hover:border-accent/60"}`}
+                >
+                  <span className="h-11 w-20 shrink-0 overflow-hidden rounded-md bg-black">{c.thumbnail && <img src={convertFileSrc(c.thumbnail)} alt="" className="size-full object-cover" />}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[12px] font-medium">{c.pov_name}</span>
+                    <span className="block text-[11px] text-muted">
+                      {new Date(c.created_at).toLocaleString()} · {formatDuration(c.duration_s)}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {cur && (
+              <div className="flex min-h-0 flex-col gap-2">
+                <VideoPlayer key={cur.id} src={convertFileSrc(cur.path)} className="min-h-0 flex-1 border border-line" />
+                {error && <ErrorBanner message={error} />}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[12px] text-muted">{cur.path}</span>
+                  <Button size="sm" icon={FolderOpen} onClick={() => api.revealClip(cur.id).catch((e) => setError(errorMessage(e)))}>
+                    {t("Go to video")}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
