@@ -11,6 +11,7 @@ mod mapimg;
 mod media;
 mod montage;
 mod settings;
+mod steam;
 mod tools;
 
 use clipforge_domain::{plan_clips, ClipPlan, PlanSettings};
@@ -277,6 +278,87 @@ async fn faceit_download(app: AppHandle, match_id: String) -> Cmd<library::Match
     .map_err(|e| AppError::user(e.to_string()))?
 }
 
+/// Opens Steam's own sign-in page in a separate window (no IPC). Once Steam redirects to the
+/// Game history page the window closes and "steam-login-done" is emitted.
+#[tauri::command]
+async fn steam_login(app: AppHandle) -> Cmd<()> {
+    if let Some(w) = app.get_webview_window("steam-login") {
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let url = format!("https://steamcommunity.com/login/home/?goto={}", "%2Fmy%2Fgcpd%2F730%3Ftab%3Dmatchhistorypremier");
+    let handle = app.clone();
+    tauri::WebviewWindowBuilder::new(&app, "steam-login", tauri::WebviewUrl::External(url.parse().unwrap()))
+        .title("Steam")
+        .inner_size(980.0, 760.0)
+        .on_navigation(move |u| {
+            let ok = matches!(u.host_str(), Some("steamcommunity.com") | Some("store.steampowered.com") | Some("login.steampowered.com") | Some("help.steampowered.com") | Some("checkout.steampowered.com"));
+            if u.host_str() == Some("steamcommunity.com") && u.path().contains("/gcpd/730") {
+                let h = handle.clone();
+                let _ = h.emit("steam-login-done", ());
+                tauri::async_runtime::spawn(async move {
+                    if let Some(w) = h.get_webview_window("steam-login") {
+                        let _ = w.close();
+                    }
+                });
+            }
+            ok
+        })
+        .build()
+        .map_err(|e| AppError::user(format!("Could not open the Steam window: {e}")))?;
+    Ok(())
+}
+
+fn steam_cookies(app: &AppHandle) -> AppResult<(String, String)> {
+    let w = app.get_webview_window("main").ok_or_else(|| AppError::user("Main window missing."))?;
+    let cookies = w.cookies_for_url("https://steamcommunity.com/".parse().unwrap()).map_err(|e| AppError::user(e.to_string()))?;
+    let mut sid = String::new();
+    let header = cookies
+        .iter()
+        .inspect(|c| if c.name() == "sessionid" { sid = c.value().to_string() })
+        .map(|c| format!("{}={}", c.name(), c.value()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if !cookies.iter().any(|c| c.name() == "steamLoginSecure") {
+        return Err(AppError::user("Sign in to Steam first (Integrations → Steam → Sign in)."));
+    }
+    Ok((header, sid))
+}
+
+#[tauri::command]
+async fn steam_matches(app: AppHandle, tab: String, continue_token: Option<String>) -> Cmd<steam::SteamHistory> {
+    let (cookie, sid) = steam_cookies(&app)?;
+    let me = app.state::<AppState>().settings()?.steam_id.and_then(|s| s.parse().ok());
+    tauri::async_runtime::spawn_blocking(move || steam::history(&cookie, &sid, &tab, continue_token.as_deref(), me)).await.map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+async fn steam_download(app: AppHandle, url: String) -> Cmd<library::MatchSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let dir = st.app_data.join("demos").join("steam");
+        let last = std::cell::Cell::new(std::time::Instant::now());
+        let dem = steam::download(&url, &dir, &|got, total| {
+            if last.get().elapsed().as_millis() > 200 || got == total {
+                last.set(std::time::Instant::now());
+                let _ = app.emit("demo-download", serde_json::json!({ "match_id": url, "got": got, "total": total }));
+            }
+        })?;
+        library::import(&st.db, &dem)
+    })
+    .await
+    .map_err(|e| AppError::user(e.to_string()))?
+}
+
+#[tauri::command]
+async fn steam_logout(app: AppHandle) -> Cmd<()> {
+    let w = app.get_webview_window("main").ok_or_else(|| AppError::user("Main window missing."))?;
+    for c in w.cookies_for_url("https://steamcommunity.com/".parse().unwrap()).map_err(|e| AppError::user(e.to_string()))? {
+        let _ = w.delete_cookie(c);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn local_demos() -> Vec<integrations::LocalDemo> {
     env::cs2_dir().map(|d| integrations::local_demos(&d)).unwrap_or_default()
@@ -412,6 +494,10 @@ pub fn run() {
             faceit_profile,
             faceit_download,
             local_demos,
+            steam_login,
+            steam_matches,
+            steam_download,
+            steam_logout,
             render_montage,
             cancel_montage,
             open_steam_profile,

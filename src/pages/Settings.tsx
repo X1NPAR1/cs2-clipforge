@@ -188,7 +188,7 @@ export function Settings() {
                     loading={installing !== null}
                     onClick={async () => {
                       setInstallError(null);
-                      setInstalling("Starting download…");
+                      setInstalling(t("Starting download…"));
                       try {
                         await api.installTools();
                         setEnv(await api.environment());
@@ -199,7 +199,7 @@ export function Settings() {
                       }
                     }}
                   >
-                    Install tools (HLAE + FFmpeg from GitHub)
+                    {t("Install tools (HLAE + FFmpeg from GitHub)")}
                   </Button>
                   {installing && <p className="tabular text-[12px] text-muted">{installing}</p>}
                   {installError && <p className="text-[12px] text-danger">{installError}</p>}

@@ -288,3 +288,21 @@ export interface LocalDemo {
   size: number;
   modified: string;
 }
+
+export type SteamTab = "matchhistorypremier" | "matchhistorycompetitive" | "matchhistorywingman";
+
+export interface SteamMatch {
+  mode: string;
+  map: string;
+  date: string;
+  duration: string;
+  score: string;
+  won: boolean | null;
+  demo_url: string | null;
+}
+
+export interface SteamHistory {
+  steam_id: string | null;
+  matches: SteamMatch[];
+  continue_token: string | null;
+}

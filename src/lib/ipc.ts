@@ -15,6 +15,8 @@ import type {
   PlayerStats,
   RenderSettings,
   SteamId,
+  SteamHistory,
+  SteamTab,
 } from "./types";
 
 /** Typed wrappers around Tauri commands. The UI never calls `invoke` directly. */
@@ -50,6 +52,10 @@ export const api = {
   faceitProfile: (nickname: string) => invoke<FaceitProfile>("faceit_profile", { nickname }),
   faceitDownload: (matchId: string) => invoke<MatchSummary>("faceit_download", { matchId }),
   localDemos: () => invoke<LocalDemo[]>("local_demos"),
+  steamLogin: () => invoke<void>("steam_login"),
+  steamLogout: () => invoke<void>("steam_logout"),
+  steamMatches: (tab: SteamTab, continueToken?: string | null) => invoke<SteamHistory>("steam_matches", { tab, continueToken: continueToken ?? null }),
+  steamDownload: (url: string) => invoke<MatchSummary>("steam_download", { url }),
   matchStats: (id: string) => invoke<PlayerStats[]>("match_stats", { id }),
   openSteamProfile: (steamid: SteamId) => invoke<void>("open_steam_profile", { steamid }),
   steamAvatars: (ids: SteamId[]) => invoke<[SteamId, string | null][]>("steam_avatars", { ids }),
