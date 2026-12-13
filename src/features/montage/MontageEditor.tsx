@@ -3,6 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
 import {
+  Pencil,
+  Redo2,
+  Undo2,
   ArrowLeft,
   ArrowRight,
   AudioLines,
@@ -34,6 +37,7 @@ import { api, errorMessage } from "../../lib/ipc";
 import type { Clip, ExtMedia, Montage, MontageItem, TextLayer } from "../../lib/types";
 import { beatSync } from "./beatsync";
 import { Tracks } from "./Tracks";
+import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { mapImage } from "../matches/MapTile";
 import { buildEsportsScenes, recordScene, type MapResult, type Scene } from "./esports";
 import { YoutubeSuggest } from "../ai/YoutubeSuggest";
@@ -360,9 +364,9 @@ function TimeInput({ value, onChange, label, placeholder }: { value: number | nu
   );
 }
 
-function Section({ title, icon: Icon, children }: { title: string; icon: typeof Film; children: ReactNode }) {
+function Section({ title, icon: Icon, children, id }: { title: string; icon: typeof Film; children: ReactNode; id?: string }) {
   return (
-    <section className="space-y-2.5">
+    <section id={id} className="space-y-2.5">
       <h3 className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-muted uppercase">
         <Icon className="size-3.5" /> {title}
       </h3>
@@ -486,6 +490,58 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
     return map;
   }, [libById, m.media]);
   const [selText, setSelText] = useState<string | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const openMenu = (e: React.MouseEvent, items: MenuItem[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, items });
+  };
+  // Undo / redo: snapshots of the montage; quick successive edits (a drag) form one step.
+  const hist = useRef<{ past: Montage[]; future: Montage[]; prev: Montage; at: number; restoring: boolean }>({ past: [], future: [], prev: m, at: 0, restoring: false });
+  const [, bumpHist] = useState(0);
+  useEffect(() => {
+    const h = hist.current;
+    if (h.prev === m) return;
+    if (h.restoring) h.restoring = false;
+    else {
+      const now = Date.now();
+      if (now - h.at > 600) {
+        h.past.push(h.prev);
+        if (h.past.length > 200) h.past.shift();
+      }
+      h.at = now;
+      h.future = [];
+    }
+    h.prev = m;
+    bumpHist((n) => n + 1);
+  }, [m]);
+  const undo = () => {
+    const h = hist.current;
+    const x = h.past.pop();
+    if (!x) return;
+    h.future.push(h.prev);
+    h.restoring = true;
+    h.at = 0;
+    setM(x);
+  };
+  const redo = () => {
+    const h = hist.current;
+    const x = h.future.pop();
+    if (!x) return;
+    h.past.push(h.prev);
+    h.restoring = true;
+    h.at = 0;
+    setM(x);
+  };
+  const removeText = (id: string) => {
+    setM((x) => ({ ...x, texts: x.texts.filter((y) => y.id !== id) }));
+    setSelText((s) => (s === id ? null : s));
+  };
+  const dupText = (id: string) =>
+    setM((x) => {
+      const l = x.texts.find((y) => y.id === id);
+      return l ? { ...x, texts: [...x.texts, { ...l, id: newId(), start_s: l.start_s + l.dur_s }] } : x;
+    });
   const [beatsRaw, setBeatsRaw] = useState<{ path: string; b: [number, number][] } | null>(null);
   const [beatBusy, setBeatBusy] = useState(false);
   const [musicDur, setMusicDur] = useState<number | null>(null);
@@ -530,10 +586,25 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (el.closest("input, textarea, select, [contenteditable]")) return;
-      if ((e.key === "Delete" || e.key === "Backspace") && sel !== null && sel < items.length) {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && (k === "z" || k === "y")) {
+        // Text fields keep their own undo.
+        if (el.closest("input[type=text], input:not([type]), textarea, [contenteditable]")) return;
         e.preventDefault();
-        remove(sel);
+        if (k === "y" || e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (el.closest("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (selText) {
+          e.preventDefault();
+          removeText(selText);
+        } else if (sel !== null && sel < items.length) {
+          e.preventDefault();
+          remove(sel);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -947,6 +1018,13 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                   key={l.id}
                   title={t("Drag to move")}
                   onClick={(e) => e.stopPropagation()}
+                  onContextMenu={(e) =>
+                    openMenu(e, [
+                      { label: t("Edit"), icon: Pencil, run: () => setSelText(l.id) },
+                      { label: t("Duplicate"), icon: Copy, run: () => dupText(l.id) },
+                      { label: t("Delete"), icon: Trash2, danger: true, hint: "Del", run: () => removeText(l.id) },
+                    ])
+                  }
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setSelText(l.id);
@@ -1012,6 +1090,8 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
           </span>
           <span className="text-[11px] text-faint">{t("Preview approximates transitions; the export renders them exactly.")}</span>
           <span className="flex-1" />
+          <IconButton icon={Undo2} label={`${t("Undo")} (Ctrl+Z)`} disabled={!hist.current.past.length} onClick={undo} />
+          <IconButton icon={Redo2} label={`${t("Redo")} (Ctrl+Y)`} disabled={!hist.current.future.length} onClick={redo} />
           <Button size="sm" variant="primary" icon={Wand2} disabled={!items.length} onClick={() => preset("hype")}>
             {t("Frag movie preset")}
           </Button>
@@ -1057,6 +1137,14 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                       e.currentTarget.parentElement?.parentElement?.setPointerCapture(e.pointerId);
                       setDrag({ from: i, to: i, x: e.clientX, moved: false });
                     }}
+                    onContextMenu={(e) =>
+                      openMenu(e, [
+                        { label: t("Edit"), icon: Pencil, run: () => setSel(i) },
+                        { label: t("Go to clip"), icon: Play, run: () => (setSel(i), seekTo(starts[i])) },
+                        { label: t("Duplicate"), icon: Copy, run: () => setM((x) => ({ ...x, items: [...x.items.slice(0, i + 1), { ...x.items[i] }, ...x.items.slice(i + 1)] })) },
+                        { label: t("Delete"), icon: Trash2, danger: true, hint: "Del", run: () => remove(i) },
+                      ])
+                    }
                     style={{ width: w }}
                     className={clsx(
                       "relative shrink-0 cursor-grab touch-none overflow-hidden rounded-lg border-2 bg-black",
@@ -1125,6 +1213,20 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                 marks={marks}
                 texts={m.texts ?? []}
                 selText={selText}
+                onMusicMenu={(e) =>
+                  openMenu(e, [
+                    { label: t("Edit"), icon: Pencil, run: () => document.getElementById("music-section")?.scrollIntoView({ behavior: "smooth", block: "center" }) },
+                    { label: t("Reset music trim"), icon: Undo2, run: () => set({ music_offset_s: 0, music_start_s: 0, music_end_s: null }) },
+                    { label: t("Remove music"), icon: Trash2, danger: true, run: () => set({ music: null }) },
+                  ])
+                }
+                onTextMenu={(e, id) =>
+                  openMenu(e, [
+                    { label: t("Edit"), icon: Pencil, run: () => setSelText(id) },
+                    { label: t("Duplicate"), icon: Copy, run: () => dupText(id) },
+                    { label: t("Delete"), icon: Trash2, danger: true, hint: "Del", run: () => removeText(id) },
+                  ])
+                }
                 onSelText={setSelText}
                 onText={setText}
               />
@@ -1133,6 +1235,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
         </div>
       </div>
 
+      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
       {/* Inspector */}
       <div className="flex min-h-0 flex-col rounded-xl border border-line bg-s1">
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
@@ -1217,7 +1320,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
             <p className="rounded-lg border border-line bg-s2 p-3 text-[12px] text-muted">{t("Select a clip on the timeline to trim it, change its speed or its transition.")}</p>
           )}
 
-          <Section title={t("Music")} icon={Music}>
+          <Section id="music-section" title={t("Music")} icon={Music}>
             {m.music ? (
               <div className="flex items-center gap-2 rounded-lg border border-line bg-s2 px-2.5 py-2">
                 <Music className="size-4 shrink-0 text-accent" />
@@ -1283,7 +1386,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                     className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-s2 px-2.5 text-[12px] outline-none focus:border-accent"
                   />
                   <input type="color" aria-label={t("Color")} value={l.color} onChange={(e) => setText(l.id, { color: e.target.value })} className="h-8 w-8 shrink-0 cursor-pointer rounded border border-line bg-s2" />
-                  <IconButton icon={Trash2} label={t("Remove text")} onClick={() => setM((x) => ({ ...x, texts: x.texts.filter((y) => y.id !== l.id) }))} />
+                  <IconButton icon={Trash2} label={t("Remove text")} onClick={(e) => (e.stopPropagation(), removeText(l.id))} />
                 </div>
                 {selText === l.id && (
                   <div className="mt-2 space-y-2">

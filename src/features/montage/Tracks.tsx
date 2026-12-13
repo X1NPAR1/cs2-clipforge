@@ -32,6 +32,8 @@ export function Tracks({
   selText,
   onSelText,
   onText,
+  onMusicMenu,
+  onTextMenu,
 }: {
   total: number;
   starts: number[];
@@ -45,6 +47,8 @@ export function Tracks({
   selText: string | null;
   onSelText: (id: string) => void;
   onText: (id: string, patch: Partial<TextLayer>) => void;
+  onMusicMenu: (e: React.MouseEvent) => void;
+  onTextMenu: (e: React.MouseEvent, id: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(600);
@@ -173,7 +177,8 @@ export function Tracks({
           {music ? (
             <div
               title={t("Drag to move the music; drag its edges to trim")}
-              onPointerDown={(e) => grab(e, { kind: "music-move", x: e.clientX, orig: music })}
+              onPointerDown={(e) => e.button === 0 && grab(e, { kind: "music-move", x: e.clientX, orig: music })}
+              onContextMenu={onMusicMenu}
               className="absolute inset-y-0.5 cursor-grab overflow-hidden rounded bg-success/25 ring-1 ring-success/60"
               style={{ left: music.offset * pps, width: Math.max(8, mLen * pps) }}
             >
@@ -195,7 +200,9 @@ export function Tracks({
           {texts.map((x) => (
             <div
               key={x.id}
+              onContextMenu={(e) => (onSelText(x.id), onTextMenu(e, x.id))}
               onPointerDown={(e) => {
+                if (e.button !== 0) return;
                 onSelText(x.id);
                 grab(e, { kind: "text-move", id: x.id, x: e.clientX, orig: x });
               }}

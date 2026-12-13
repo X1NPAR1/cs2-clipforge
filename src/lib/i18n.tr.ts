@@ -516,4 +516,10 @@ export const tr: Record<string, string> = {
   "Recording end scene {i}/{n}…": "Bitiş sahnesi kaydediliyor {i}/{n}…",
   "Click to jump · Ctrl + wheel to zoom": "Tıkla: o ana git · Ctrl + tekerlek: yakınlaştır",
   "Death": "Ölüm",
+  "Undo": "Geri al",
+  "Redo": "Yinele",
+  "Edit": "Düzenle",
+  "Delete": "Sil",
+  "Go to clip": "Klibe git",
+  "Reset music trim": "Müzik kırpmasını sıfırla",
 };
