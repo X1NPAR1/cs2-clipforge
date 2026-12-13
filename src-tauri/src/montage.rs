@@ -313,12 +313,8 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     let (w, h, fps) = (m.width, m.height, m.fps);
     let mut g: Vec<String> = vec![];
     for (i, it) in m.items.iter().enumerate() {
-        // Cinematic wide outputs (2:1, 2.39:1 …) crop the gameplay to fill the frame; others fit.
-        let fit = if w as f64 / h as f64 > 1.9 {
-            format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
-        } else {
-            format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
-        };
+        // Fill the frame (no side bars for 16:10/4:3 recordings): scale to cover, crop the overflow.
+        let fit = format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}");
         let post = format!(",{fit},setsar=1,fps={fps},format=yuv420p,settb=AVTB");
         let segs = it.segments(m.slowmo_speed);
         if segs.len() > 1 {
@@ -367,7 +363,8 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     if (m.saturation - 1.0).abs() > 0.005 || (m.contrast - 1.0).abs() > 0.005 || m.brightness.abs() > 0.005 {
         vf.push(format!("eq=saturation={:.3}:contrast={:.3}:brightness={:.3}", m.saturation, m.contrast, m.brightness));
     }
-    if m.letterbox {
+    // Wide (cinematic) frames are already cropped; bars are only drawn on 16:9-like outputs.
+    if m.letterbox && (w as f64 / h as f64) <= 1.9 {
         let bar = (h as f64 * 0.11).round() as u32;
         vf.push(format!("drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill"));
     }
@@ -625,6 +622,84 @@ pub fn cancel() {
     CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Items rendered per FFmpeg pass. Every open input costs decoder memory, so long montages
+/// are rendered in batches first and then joined (with their transitions) in a final pass.
+const BATCH: usize = 6;
+
+/// Same timeline with all items, rendered with bounded memory. `music`/`font` as in `ffmpeg_args`.
+pub fn render_montage(ffmpeg: &Path, m: &Montage, inputs: &[Input], music: Option<&Path>, font: Option<&Path>, out: &Path, on_progress: &dyn Fn(f64)) -> Result<(), String> {
+    let (_, total) = timeline(m);
+    if m.items.len() <= BATCH + 2 {
+        return render(ffmpeg, &ffmpeg_args(m, inputs, music, font, out), total, out, on_progress);
+    }
+    let (lens, _) = timeline_clips(m);
+    let groups: Vec<std::ops::Range<usize>> = (0..m.items.len()).step_by(BATCH).map(|a| a..(a + BATCH).min(m.items.len())).collect();
+    let passes = groups.len() as f64 + 1.0;
+    let mut parts: Vec<PathBuf> = vec![];
+    let cleanup = |parts: &[PathBuf]| parts.iter().for_each(|p| drop(std::fs::remove_file(p)));
+    let mut final_items = vec![];
+    for (k, g) in groups.iter().enumerate() {
+        // Plain gameplay with its own transitions; grade, text, music and fades come in the final pass.
+        let sub = Montage {
+            items: m.items[g.clone()].to_vec(),
+            music: None,
+            look: "none".into(),
+            saturation: 1.0,
+            contrast: 1.0,
+            brightness: 0.0,
+            temperature: 0.0,
+            letterbox: false,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
+            game_volume: 1.0,
+            intro_text: String::new(),
+            texts: vec![],
+            scoreboards: vec![],
+            ..m.clone()
+        };
+        let part = out.with_extension(format!("part{k}.mp4"));
+        let mut args = ffmpeg_args(&sub, &inputs[g.clone()], None, None, &part);
+        intermediate_quality(&mut args);
+        let sub_len = timeline_clips(&sub).1;
+        if let Err(e) = render(ffmpeg, &args, sub_len, &part, &|p| on_progress((k as f64 + p) / passes)) {
+            cleanup(&parts);
+            return Err(e);
+        }
+        parts.push(part);
+        let first = &m.items[g.start];
+        // Keep the exact transition length the full timeline would use at this boundary.
+        let d = if g.start == 0 { 0.0 } else { overlap(first, lens[g.start - 1].min(lens[g.start])) };
+        final_items.push(MontageItem {
+            clip_id: format!("part{k}"),
+            in_s: 0.0,
+            out_s: sub_len,
+            speed: 1.0,
+            transition: if d == 0.0 { "cut".into() } else { first.transition.clone() },
+            transition_s: d.max(0.1),
+            kill_slowmo: false,
+            kill_times: vec![],
+            tail_slow_s: 0.0,
+        });
+    }
+    let fm = Montage { items: final_items, ..m.clone() };
+    let fin: Vec<Input> = parts.iter().map(|p| Input { path: p.clone(), has_audio: true, image: false }).collect();
+    let res = render(ffmpeg, &ffmpeg_args(&fm, &fin, music, font, out), total, out, &|p| on_progress(((passes - 1.0) + p) / passes));
+    cleanup(&parts);
+    res
+}
+
+/// Near-lossless, fast settings for batch files that are encoded again.
+fn intermediate_quality(args: &mut [String]) {
+    for i in 1..args.len() {
+        match (args[i - 1].as_str(), args[i].as_str()) {
+            ("-preset", _) => args[i] = "veryfast".into(),
+            ("-crf", _) => args[i] = "10".into(),
+            ("-b:a", _) => args[i] = "320k".into(),
+            _ => {}
+        }
+    }
+}
+
 /// Runs FFmpeg, reporting progress 0…1 from `-progress` output. Removes partial output on failure.
 pub fn render(ffmpeg: &Path, args: &[String], total_s: f64, out: &Path, on_progress: &dyn Fn(f64)) -> Result<(), String> {
     use std::io::{BufRead, BufReader};
@@ -714,5 +789,33 @@ mod tests_support {
             temperature: 0.0, saturation: 1.0, contrast: 1.0, brightness: 0.0, music_volume: 0.8, game_volume: 1.0, look: "none".into(),
             letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5, scoreboards: vec![], scoreboard_s: 5.0, music_offset_s: 0.0, texts: vec![], media: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_check {
+    use super::*;
+
+    /// `MONTAGE_DIR=<dir with c.mp4, b.webm> FFMPEG=<ffmpeg.exe> cargo test -- --ignored batched`
+    #[test]
+    #[ignore]
+    fn batched_render_matches_timeline() {
+        let dir = PathBuf::from(std::env::var("MONTAGE_DIR").unwrap());
+        let ff = PathBuf::from(std::env::var("FFMPEG").unwrap());
+        let it = |tr: &str| MontageItem { clip_id: "c".into(), in_s: 1.0, out_s: 9.0, speed: 1.0, transition: tr.into(), transition_s: 0.5, kill_slowmo: true, kill_times: vec![5.0], tail_slow_s: 0.0 };
+        let items: Vec<MontageItem> = (0..14).map(|i| it(["cut", "fade", "fadeblack", "zoomin"][i % 4])).collect();
+        let mut m = tests_support::montage(items);
+        m.items.last_mut().unwrap().tail_slow_s = 1.0;
+        m.fade_in_s = 1.0;
+        m.fade_out_s = 2.0;
+        m.letterbox = true;
+        m.scoreboards = vec![dir.join("b.webm").display().to_string()];
+        let inputs: Vec<Input> = m.items.iter().map(|_| Input { path: dir.join("c.mp4"), has_audio: true, image: false }).collect();
+        let out = dir.join("batched.mp4");
+        render_montage(&ff, &m, &inputs, None, None, &out, &|_| {}).unwrap();
+        let p = crate::media::probe(&ff, &out).unwrap();
+        let (_, total) = timeline(&m);
+        println!("probe {:.3} timeline {:.3}", p.duration_s, total);
+        assert!((p.duration_s - total).abs() < 0.3);
     }
 }

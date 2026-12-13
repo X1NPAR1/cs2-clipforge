@@ -219,9 +219,18 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
     let stem = clipforge_domain::naming::sanitize(if montage.title.trim().is_empty() { "Montage" } else { montage.title.trim() });
     let out = dir.join(format!("{stem}_{}.mp4", chrono::Local::now().format("%Y%m%d-%H%M%S")));
     let (_, total) = montage::timeline(&montage);
-    let args = montage::ffmpeg_args(&montage, &inputs, music.as_deref(), font.as_deref(), &out);
-    let (ff, out2, app2) = (ffmpeg.clone(), out.clone(), app.clone());
-    tauri::async_runtime::spawn_blocking(move || montage::render(&ff, &args, total, &out2, &|p| { let _ = app2.emit("montage-progress", p); }))
+    let mut montage = montage;
+    // Cinematic bars become a real wide frame (the area between the bars, no extra zoom), so
+    // players do not add side bars around drawn ones (e.g. YouTube on wide phone screens).
+    if montage.letterbox && (montage.width as f64 / montage.height as f64) < 1.9 {
+        montage.height = ((montage.height as f64 * 0.78 / 2.0).round() as u32 * 2).max(144);
+    }
+    let (ff, out2, app2, mm) = (ffmpeg.clone(), out.clone(), app.clone(), montage.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        montage::render_montage(&ff, &mm, &inputs, music.as_deref(), font.as_deref(), &out2, &|p| {
+            let _ = app2.emit("montage-progress", p);
+        })
+    })
         .await
         .map_err(|e| AppError::user(e.to_string()))?
         .map_err(AppError::user)?;

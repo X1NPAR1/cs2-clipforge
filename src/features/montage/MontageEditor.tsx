@@ -93,9 +93,6 @@ export const QUALITIES = [
   ["3840x2160", "4K · 2160p"],
   ["2560x1440", "1440p (QHD)"],
   ["1920x1080", "1080p (Full HD)"],
-  ["1920x804", "2.39:1 Sinema (1920×804)"],
-  ["1920x960", "2:1 Sinematik (1920×960)"],
-  ["1920x1038", "1.85:1 Film (1920×1038)"],
   ["1280x720", "720p (HD)"],
   ["854x480", "480p"],
   ["640x360", "360p"],
@@ -1012,7 +1009,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
             ref={video}
             playsInline
             onClick={() => (playing ? pause() : play())}
-            className={clsx("size-full", m.width / m.height > 1.9 ? "object-cover" : "object-contain")}
+            className="size-full object-cover"
             // Approximate the colour grade live; the export uses the exact FFmpeg filters.
             style={{
               filter: `saturate(${m.saturation}) contrast(${m.contrast}) brightness(${1 + m.brightness}) sepia(${Math.max(0, m.temperature) / 250}) hue-rotate(${Math.min(0, m.temperature) / 8}deg)`,
