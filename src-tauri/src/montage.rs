@@ -81,6 +81,41 @@ pub struct Montage {
     /// Seconds each scoreboard stays on screen (3 … 10).
     #[serde(default = "five")]
     pub scoreboard_s: f64,
+    /// Montage time where the music starts (the song range begins here).
+    #[serde(default)]
+    pub music_offset_s: f64,
+    /// Text layers drawn over the gameplay.
+    #[serde(default)]
+    pub texts: Vec<TextLayer>,
+    /// Footage from outside the clip library, referenced by items whose `clip_id` is the media id.
+    #[serde(default)]
+    pub media: Vec<ExtMedia>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TextLayer {
+    pub text: String,
+    pub start_s: f64,
+    pub dur_s: f64,
+    /// Centre of the text, 0 … 1 of the frame.
+    pub x: f64,
+    pub y: f64,
+    /// Font height as a fraction of the frame height.
+    pub size: f64,
+    /// "#rrggbb".
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExtMedia {
+    pub id: String,
+    pub path: String,
+    /// "video" or "image".
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub duration_s: f64,
 }
 
 fn five() -> f64 {
@@ -105,6 +140,8 @@ fn default_music_fade_out() -> f64 {
 pub struct Input {
     pub path: PathBuf,
     pub has_audio: bool,
+    /// Still image: looped for the item's length.
+    pub image: bool,
 }
 
 pub fn validate(m: &Montage) -> Result<(), String> {
@@ -144,6 +181,18 @@ pub fn validate(m: &Montage) -> Result<(), String> {
     }
     if m.scoreboards.len() > 10 {
         return Err("At most 10 scoreboards.".into());
+    }
+    if m.texts.len() > 50 || m.media.len() > 200 {
+        return Err("Too many text layers or media files.".into());
+    }
+    for t in &m.texts {
+        let hex = t.color.len() == 7 && t.color.starts_with('#') && t.color[1..].chars().all(|c| c.is_ascii_hexdigit());
+        if t.text.chars().count() > 200 || t.dur_s < 0.2 || t.start_s < 0.0 || !(0.0..=1.0).contains(&t.x) || !(0.0..=1.0).contains(&t.y) || !(0.02..=0.3).contains(&t.size) || !hex {
+            return Err("A text layer has invalid settings.".into());
+        }
+    }
+    if !(0.0..=600.0).contains(&m.music_offset_s) {
+        return Err("Music position is out of range.".into());
     }
     if !(0.2..=0.8).contains(&m.slowmo_speed) {
         return Err("Slow-motion speed must be between 0.25× and 0.75×.".into());
@@ -220,7 +269,11 @@ fn overlap(it: &MontageItem, max: f64) -> f64 {
 /// Builds the FFmpeg argument list (everything after the binary).
 pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Option<&Path>, out: &Path) -> Vec<String> {
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into(), "-progress".into(), "pipe:1".into(), "-nostats".into()];
-    for i in inputs {
+    for (k, i) in inputs.iter().enumerate() {
+        if i.image {
+            let len = m.items.get(k).map(|it| it.out_s + 1.0).unwrap_or(5.0);
+            a.extend(["-loop".into(), "1".into(), "-framerate".into(), m.fps.to_string(), "-t".into(), format!("{len:.3}")]);
+        }
         a.extend(["-i".into(), i.path.display().to_string()]);
     }
     for b in &m.scoreboards {
@@ -297,6 +350,19 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
             (h / 12).max(24)
         ));
     }
+    for tl in m.texts.iter().filter(|t| !t.text.trim().is_empty()) {
+        let font = font.map(|f| format!("fontfile='{}':", f.display().to_string().replace('\\', "/").replace(':', "\\:"))).unwrap_or_default();
+        let (st, en) = (tl.start_s, tl.start_s + tl.dur_s);
+        let fd = (tl.dur_s / 4.0).min(0.4);
+        vf.push(format!(
+            "drawtext={font}text='{}':fontsize={}:fontcolor=0x{}:borderw=3:bordercolor=black@0.6:x=w*{:.4}-text_w/2:y=h*{:.4}-text_h/2:alpha='if(lt(t,{st:.3}+{fd:.3}),(t-{st:.3})/{fd:.3},if(gt(t,{en:.3}-{fd:.3}),({en:.3}-t)/{fd:.3},1))':enable='between(t,{st:.3},{en:.3})'",
+            drawtext_escape(tl.text.trim()),
+            ((h as f64) * tl.size).round().max(10.0) as u32,
+            &tl.color[1..],
+            tl.x,
+            tl.y
+        ));
+    }
     // Grade, bars and title apply to the gameplay only; scoreboards stay clean.
     vf.push("settb=AVTB".into());
     g.push(format!("[{vlab}]{}[vgraded]", vf.join(",")));
@@ -316,8 +382,8 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         vlab = format!("bx{j}");
         alab = format!("bax{j}");
     }
-    let fi = m.fade_in_s.clamp(0.0, 5.0).min(total / 3.0);
-    let fo = m.fade_out_s.clamp(0.0, 5.0).min(total / 3.0);
+    let fi = m.fade_in_s.clamp(0.0, 10.0).min(total / 3.0);
+    let fo = m.fade_out_s.clamp(0.0, 10.0).min(total / 3.0);
     let mut fades: Vec<String> = vec![];
     if fi > 0.0 {
         fades.push(format!("fade=t=in:st=0:d={fi:.3}"));
@@ -338,7 +404,8 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         let mi = inputs.len() + m.scoreboards.len();
         g.push(format!("[{alab}]{}[game]", af.join(",")));
         // The chosen range may be shorter than the montage; then the music simply ends (faded).
-        let music_len = m.music_end_s.map(|e| (e - m.music_start_s).max(0.0)).unwrap_or(f64::MAX).min(total);
+        let off = m.music_offset_s.max(0.0).min((total - 0.5).max(0.0));
+        let music_len = m.music_end_s.map(|e| (e - m.music_start_s).max(0.0)).unwrap_or(f64::MAX).min(total - off);
         let mut mf = vec![
             format!("atrim=duration={music_len:.3}"),
             "asetpts=PTS-STARTPTS".into(),
@@ -353,6 +420,10 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         }
         if mfo > 0.0 {
             mf.push(format!("afade=t=out:st={:.3}:d={mfo:.3}", music_len - mfo));
+        }
+        if off > 0.0 {
+            let ms = (off * 1000.0).round() as u64;
+            mf.push(format!("adelay={ms}|{ms}"));
         }
         g.push(format!("[{mi}:a]{}[mus]", mf.join(",")));
         g.push("[game][mus]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]".into());
@@ -404,6 +475,9 @@ mod tests {
             slowmo_speed: 0.5,
             scoreboards: vec![],
             scoreboard_s: 5.0,
+            music_offset_s: 0.0,
+            texts: vec![],
+            media: vec![],
         }
     }
 
@@ -418,7 +492,7 @@ mod tests {
     #[test]
     fn graph_chains_xfade_music_and_escapes_text() {
         let m = montage(vec![item("cut", 1.0), item("wipeleft", 0.5)]);
-        let inputs = [Input { path: "a.mp4".into(), has_audio: true }, Input { path: "b.mp4".into(), has_audio: false }];
+        let inputs = [Input { path: "a.mp4".into(), has_audio: true, image: false }, Input { path: "b.mp4".into(), has_audio: false, image: false }];
         let a = ffmpeg_args(&m, &inputs, Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
         let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(g.contains("xfade=transition=wipeleft:duration=0.500:offset=5.500"));
@@ -437,7 +511,7 @@ mod tests {
         let mut m = montage(vec![item("cut", 1.0)]);
         m.music_start_s = 151.0;
         m.music_end_s = Some(154.0);
-        let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true }], Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
+        let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true, image: false }], Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
         assert!(a.windows(4).any(|w| w == ["-ss", "151.000", "-to", "154.000"]));
         let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(g.contains("atrim=duration=3.000"), "3 s of music for a 6 s montage");
@@ -453,7 +527,7 @@ mod tests {
         let (lens, _) = timeline(&m);
         // 1–2 normal, 2–5 at 0.5× (6 s), 5–7 normal: 1 + 6 + 2.
         assert!((lens[0] - 9.0).abs() < 1e-9);
-        let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true }], None, None, Path::new("o.mp4"));
+        let a = ffmpeg_args(&m, &[Input { path: "a.mp4".into(), has_audio: true, image: false }], None, None, Path::new("o.mp4"));
         let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(g.contains("[0:v]split=3") && g.contains("concat=n=3:v=1:a=1[v0][a0]"));
     }
@@ -466,7 +540,7 @@ mod tests {
         let (_, total) = timeline(&m);
         let clips = clips_length(&m);
         assert!((total - (clips + 2.0 * (4.0 - BOARD_FADE_S))).abs() < 1e-9);
-        let inputs = [Input { path: "a.mp4".into(), has_audio: true }, Input { path: "b.mp4".into(), has_audio: true }];
+        let inputs = [Input { path: "a.mp4".into(), has_audio: true, image: false }, Input { path: "b.mp4".into(), has_audio: true, image: false }];
         let a = ffmpeg_args(&m, &inputs, Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
         assert!(a.windows(2).any(|w| w == ["-i", "s1.png"]));
         let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
@@ -474,6 +548,22 @@ mod tests {
         assert!(g.contains("[4:a]"), "music comes after the boards");
         assert!(g.contains(&format!("offset={:.3}", clips - BOARD_FADE_S)));
         m.scoreboard_s = 12.0;
+        assert!(validate(&m).is_err());
+    }
+
+    #[test]
+    fn text_layers_music_offset_and_images() {
+        let mut m = montage(vec![item("cut", 1.0), item("cut", 1.0)]);
+        m.texts = vec![TextLayer { text: "XANTARES".into(), start_s: 1.0, dur_s: 2.0, x: 0.5, y: 0.8, size: 0.08, color: "#ffcc00".into() }];
+        m.music_offset_s = 2.5;
+        let inputs = [Input { path: "a.png".into(), has_audio: false, image: true }, Input { path: "b.mp4".into(), has_audio: true, image: false }];
+        let a = ffmpeg_args(&m, &inputs, Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
+        assert_eq!(a[a.iter().position(|x| x == "a.png").unwrap() - 7], "-loop");
+        let g = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(g.contains("text='XANTARES'") && g.contains("fontcolor=0xffcc00") && g.contains("between(t,1.000,3.000)"));
+        assert!(g.contains("adelay=2500|2500"));
+        assert!(validate(&m).is_ok());
+        m.texts[0].color = "red".into();
         assert!(validate(&m).is_err());
     }
 
@@ -556,7 +646,16 @@ mod render_check {
         m.music_fade_out_s = 3.0;
         m.scoreboards = vec![d.join("s.png").display().to_string()];
         m.scoreboard_s = 4.0;
-        let inputs = [Input { path: d.join("a.mp4"), has_audio: true }, Input { path: d.join("b.mp4"), has_audio: true }];
+        m.music_offset_s = 1.5;
+        m.texts = vec![TextLayer { text: "XANTARES - Mirage".into(), start_s: 0.5, dur_s: 3.0, x: 0.5, y: 0.8, size: 0.07, color: "#ffd400".into() }];
+        let mut items = m.items.clone();
+        items.push(MontageItem { clip_id: "img".into(), in_s: 0.0, out_s: 2.0, speed: 1.0, transition: "fade".into(), transition_s: 0.4, kill_slowmo: false, kill_times: vec![] });
+        m.items = items;
+        let inputs = [
+            Input { path: d.join("a.mp4"), has_audio: true, image: false },
+            Input { path: d.join("b.mp4"), has_audio: true, image: false },
+            Input { path: d.join("s.png"), has_audio: false, image: true },
+        ];
         for a in ffmpeg_args(&m, &inputs, Some(&d.join("m.wav")), None, &d.join("out.mp4")) {
             println!("ARG\t{a}");
         }
@@ -570,7 +669,7 @@ mod tests_support {
         Montage {
             title: "t".into(), items, music: None, music_start_s: 0.0, music_end_s: None, music_fade_in_s: 0.0, music_fade_out_s: 0.0,
             temperature: 0.0, saturation: 1.0, contrast: 1.0, brightness: 0.0, music_volume: 0.8, game_volume: 1.0, look: "none".into(),
-            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5, scoreboards: vec![], scoreboard_s: 5.0,
+            letterbox: false, fade_in_s: 0.0, fade_out_s: 0.0, intro_text: String::new(), width: 1280, height: 720, fps: 60, slowmo_speed: 0.5, scoreboards: vec![], scoreboard_s: 5.0, music_offset_s: 0.0, texts: vec![], media: vec![],
         }
     }
 }

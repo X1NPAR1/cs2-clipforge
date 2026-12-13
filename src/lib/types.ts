@@ -270,6 +270,32 @@ export interface Montage {
   /** UI only: show the boards (paths are filled at export). */
   scoreboard_on?: boolean;
   scoreboard_s: number;
+  /** Montage time where the music starts. */
+  music_offset_s: number;
+  texts: TextLayer[];
+  /** Footage from outside the clip library (items reference it by id). */
+  media: ExtMedia[];
+}
+
+export interface TextLayer {
+  id: string;
+  text: string;
+  start_s: number;
+  dur_s: number;
+  /** Centre, 0…1 of the frame. */
+  x: number;
+  y: number;
+  /** Font height as a fraction of the frame height. */
+  size: number;
+  color: string;
+}
+
+export interface ExtMedia {
+  id: string;
+  path: string;
+  kind: "video" | "image";
+  name: string;
+  duration_s: number;
 }
 
 export interface FaceitMatch {

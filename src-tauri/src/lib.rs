@@ -1,5 +1,6 @@
 mod ai;
 mod avatars;
+mod beats;
 mod clips;
 mod crosshair;
 mod db;
@@ -187,6 +188,16 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
     let mut inputs = vec![];
     let mut first_map = String::new();
     for it in &montage.items {
+        if let Some(x) = montage.media.iter().find(|x| x.id == it.clip_id) {
+            let path = std::path::PathBuf::from(&x.path);
+            if !path.is_file() {
+                return Err(AppError::user(format!("Media file is missing: {}", x.path)));
+            }
+            let image = x.kind == "image";
+            let has_audio = !image && media::probe(&ffmpeg, &path).map(|p| p.has_audio).unwrap_or(false);
+            inputs.push(montage::Input { path, has_audio, image });
+            continue;
+        }
         let c = clips::get(&state.db, &it.clip_id)?;
         let path = std::path::PathBuf::from(&c.path);
         if !path.is_file() {
@@ -196,7 +207,7 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
             first_map = c.map.clone();
         }
         let has_audio = media::probe(&ffmpeg, &path).map(|p| p.has_audio).unwrap_or(false);
-        inputs.push(montage::Input { path, has_audio });
+        inputs.push(montage::Input { path, has_audio, image: false });
     }
     let music = montage.music.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_file());
     if montage.music.is_some() && music.is_none() {
@@ -396,6 +407,39 @@ async fn steam_logout(app: AppHandle) -> Cmd<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct MediaInfo {
+    kind: &'static str,
+    duration_s: f64,
+    has_audio: bool,
+}
+
+/// Length and kind of a video or image the user adds to the editor from outside the library.
+#[tauri::command]
+fn probe_media(state: State<AppState>, path: String) -> Cmd<MediaInfo> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.is_file() {
+        return Err(AppError::user("File not found."));
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if ["png", "jpg", "jpeg", "webp", "bmp"].contains(&ext.as_str()) {
+        return Ok(MediaInfo { kind: "image", duration_s: 3.0, has_audio: false });
+    }
+    let ffmpeg = env::find_ffmpeg(&state.roots()).ok_or_else(|| AppError::user("FFmpeg is not installed."))?;
+    let pr = media::probe(&ffmpeg, &p).map_err(AppError::user)?;
+    Ok(MediaInfo { kind: "video", duration_s: pr.duration_s, has_audio: pr.has_audio })
+}
+
+/// Beat/onset times (song seconds) with strength 0…1, for cutting clips to the music.
+#[tauri::command]
+async fn music_beats(state: State<'_, AppState>, path: String) -> Cmd<Vec<(f64, f64)>> {
+    let ffmpeg = env::find_ffmpeg(&state.roots()).ok_or_else(|| AppError::user("FFmpeg is not installed."))?;
+    tauri::async_runtime::spawn_blocking(move || beats::analyze(&ffmpeg, std::path::Path::new(&path)))
+        .await
+        .map_err(|e| AppError::user(e.to_string()))?
+        .map_err(AppError::user)
+}
+
 /// Stores a scoreboard image rendered by the UI (PNG data URL) for the next montage export.
 #[tauri::command]
 fn save_scoreboard(state: State<AppState>, data_url: String) -> Cmd<String> {
@@ -588,6 +632,8 @@ pub fn run() {
             faceit_download,
             local_demos,
             save_scoreboard,
+            probe_media,
+            music_beats,
             steam_login,
             steam_matches,
             steam_download,

@@ -5,7 +5,10 @@ import clsx from "clsx";
 import {
   ArrowLeft,
   ArrowRight,
+  AudioLines,
   Clapperboard,
+  ImagePlus,
+  Type,
   Copy,
   Film,
   FolderOpen,
@@ -28,7 +31,9 @@ import { fmtClock, PlayerButton, SeekBar } from "../../components/VideoPlayer";
 import { formatDuration, mapName, tagLabel } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { api, errorMessage } from "../../lib/ipc";
-import type { Clip, Montage, MontageItem } from "../../lib/types";
+import type { Clip, ExtMedia, Montage, MontageItem, TextLayer } from "../../lib/types";
+import { beatSync } from "./beatsync";
+import { Tracks } from "./Tracks";
 import { renderScoreboard } from "./scoreboard";
 import { YoutubeSuggest } from "../ai/YoutubeSuggest";
 
@@ -92,10 +97,15 @@ export const QUALITIES = [
 ] as const;
 type PresetId = "hype" | "cinematic" | "clean";
 const PRESETS: [PresetId, string, string][] = [
-  ["hype", "Frag movie", "Punchy colour (160 % saturation), flash/zoom cuts, cinematic bars, music up"],
+  ["hype", "Frag movie", "Punchy colour (160 % saturation), cuts on the music's beats, cinematic bars, music up"],
   ["cinematic", "Cinematic", "Film look, soft crossfades, slower fades, teal & orange"],
   ["clean", "Clean", "Natural colour, quick cuts, short fades"],
 ];
+
+const newId = () => Math.random().toString(36).slice(2, 10);
+export const titleLayer = (text: string): TextLayer => ({ id: newId(), text, start_s: 0, dur_s: 3.2, x: 0.5, y: 0.5, size: 0.085, color: "#ffffff" });
+/** Keeps the user's text layers; adds a title card when there is none. */
+const withTitle = (x: Montage, title: string): TextLayer[] => (x.texts?.length ? x.texts : title ? [titleLayer(title)] : []);
 
 /** Applies a complete, ready-to-export style to the montage. */
 function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip | undefined): Montage {
@@ -103,7 +113,7 @@ function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip
   const hasMusic = !!x.music;
   const multi = (c?: Clip) => !!c && (/^(3K|4K|5K|ACE)$/i.test(c.category) || c.tags.some((tg) => tg.startsWith("clutch_") || tg === "round_ace_part"));
   const first = x.items[0] && clipOf(x.items[0]);
-  const title = x.intro_text || (first ? `${first.pov_name} — ${mapName(first.map)}` : "");
+  const title = x.texts?.[0]?.text || (first && first.map ? `${first.pov_name} — ${mapName(first.map)}` : "");
   if (id === "hype") {
     // Rhythm: flash on the hit, zoom punch, smooth slide, dip to black; the last cut always dips.
     const rhythm: [string, number][] = [
@@ -122,7 +132,8 @@ function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip
       letterbox: true,
       fade_in_s: 0.8,
       fade_out_s: 2.5,
-      intro_text: title,
+      intro_text: "",
+      texts: withTitle(x, title),
       music_volume: hasMusic ? 1 : x.music_volume,
       game_volume: hasMusic ? 0.45 : 1,
       music_fade_in_s: 1.5,
@@ -150,7 +161,8 @@ function applyPreset(x: Montage, id: PresetId, clipOf: (it: MontageItem) => Clip
       letterbox: true,
       fade_in_s: 1.5,
       fade_out_s: 3,
-      intro_text: title,
+      intro_text: "",
+      texts: withTitle(x, title),
       music_volume: hasMusic ? 0.9 : x.music_volume,
       game_volume: hasMusic ? 0.5 : 1,
       music_fade_in_s: 2.5,
@@ -203,12 +215,19 @@ const blank = (): Montage => ({
   scoreboards: [],
   scoreboard_on: false,
   scoreboard_s: 5,
+  music_offset_s: 0,
+  texts: [],
+  media: [],
 });
 
 function loadDraft(): Montage {
   try {
     const raw = localStorage.getItem(DRAFT_KEY);
-    return raw ? { ...blank(), ...JSON.parse(raw) } : blank();
+    if (!raw) return blank();
+    const d: Montage = { ...blank(), ...JSON.parse(raw) };
+    // Older drafts kept the title card in `intro_text`; it is a text layer now.
+    if (d.intro_text.trim() && !d.texts.length) return { ...d, texts: [titleLayer(d.intro_text.trim())], intro_text: "" };
+    return d;
   } catch {
     return blank();
   }
@@ -250,6 +269,15 @@ function sourceAt(it: MontageItem, local: number): [number, number] {
     acc += d;
   }
   return [it.out_s, it.speed];
+}
+/** Output seconds from the item's start to source second `k`. */
+function localOf(it: MontageItem, k: number): number {
+  let acc = 0;
+  for (const [a, b, s] of speedSegments(it, SLOW)) {
+    if (k <= a) break;
+    acc += (Math.min(b, k) - a) / s;
+  }
+  return acc / it.speed;
 }
 function totalLength(m: Montage): number {
   return m.items.reduce((acc, it, i) => {
@@ -434,13 +462,33 @@ function TrimBar({
   );
 }
 
+function extClip(x: ExtMedia): Clip {
+  return {
+    id: x.id, match_id: "", job_id: "", path: x.path, thumbnail: x.kind === "image" ? x.path : null, pov: "enemy", pov_name: x.name,
+    map: "", round: 0, category: x.kind, weapon: "", tags: ["external"], kill_times: [], duration_s: x.duration_s, width: 0, height: 0,
+    fps: 0, size_bytes: 0, created_at: "", status: "completed", error: null,
+  };
+}
+
 export function MontageEditor() {
   const clips = useApp((s) => s.clips);
   const addClip = useApp((s) => s.addClip);
   const ready = useMemo(() => (clips ?? []).filter((c) => c.status === "completed" && c.category !== "montage"), [clips]);
-  const byId = useMemo(() => new Map((clips ?? []).map((c) => [c.id, c])), [clips]);
+  const libById = useMemo(() => new Map((clips ?? []).map((c) => [c.id, c])), [clips]);
 
   const [m, setM] = useState<Montage>(loadDraft);
+  // Outside footage behaves like a library clip everywhere in the editor.
+  const byId = useMemo(() => {
+    const map = new Map(libById);
+    for (const x of m.media ?? []) map.set(x.id, extClip(x));
+    return map;
+  }, [libById, m.media]);
+  const [selText, setSelText] = useState<string | null>(null);
+  const [beatsRaw, setBeatsRaw] = useState<{ path: string; b: [number, number][] } | null>(null);
+  const [beatBusy, setBeatBusy] = useState(false);
+  const [musicDur, setMusicDur] = useState<number | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const playingRef = useRef(false);
   const [sel, setSel] = useState<number | null>(null);
   const [filter, setFilter] = useState("");
   const [exporting, setExporting] = useState<number | null>(null);
@@ -573,7 +621,13 @@ export function MontageEditor() {
     const i = itemAt(items, starts, t);
     const it = items[i];
     const c = it && byId.get(it.clip_id);
+    syncMusic(t, force);
     if (!v || !it || !c) return;
+    if (c.category === "image") {
+      v.pause();
+      v.dataset.clip = `${i}:${c.id}`;
+      return;
+    }
     const [want, rate] = sourceAt(it, Math.max(0, t - starts[i]));
     const src = convertFileSrc(c.path);
     if (v.dataset.clip !== `${i}:${c.id}`) {
@@ -588,15 +642,25 @@ export function MontageEditor() {
     }
     const g = envelope(t, total, Math.min(m.fade_in_s, total / 3), Math.min(m.fade_out_s, total / 3));
     v.volume = Math.max(0, Math.min(1, m.game_volume * g));
+  };
+  /** Music follows the timeline: silent before its position, then the chosen song range. */
+  const syncMusic = (t: number, force = false) => {
     const a = audio.current;
-    if (a && m.music) {
-      const range = m.music_end_s !== null ? m.music_end_s - m.music_start_s : Infinity;
-      const mlen = Math.min(range, total);
-      const mg = t >= mlen ? 0 : envelope(t, mlen, Math.min(m.music_fade_in_s, mlen / 2), Math.min(m.music_fade_out_s, mlen / 2));
-      a.volume = Math.max(0, Math.min(1, m.music_volume * mg));
-      const mt = m.music_start_s + t;
-      if (force || Math.abs(a.currentTime - mt) > 0.3) a.currentTime = mt;
+    if (!a || !m.music) return;
+    const off = m.music_offset_s ?? 0;
+    const lt = t - off;
+    const range = m.music_end_s !== null ? m.music_end_s - m.music_start_s : Infinity;
+    const mlen = Math.min(range, total - off);
+    if (lt < 0 || lt >= mlen) {
+      if (!a.paused) a.pause();
+      a.volume = 0;
+      return;
     }
+    const mg = envelope(lt, mlen, Math.min(m.music_fade_in_s, mlen / 2), Math.min(m.music_fade_out_s, mlen / 2));
+    a.volume = Math.max(0, Math.min(1, m.music_volume * mg));
+    const mt = m.music_start_s + lt;
+    if (force || Math.abs(a.currentTime - mt) > 0.3) a.currentTime = mt;
+    if (playingRef.current && a.paused) a.play().catch(() => {});
   };
 
   const seekTo = (t: number) => {
@@ -611,12 +675,14 @@ export function MontageEditor() {
     clock.current = { t: from, at: performance.now() };
     sync(from, true);
     video.current?.play().catch(() => {});
-    if (m.music) audio.current?.play().catch(() => {});
+    playingRef.current = true;
+    syncMusic(from, true);
     setPlaying(true);
   };
   const pause = () => {
     video.current?.pause();
     audio.current?.pause();
+    playingRef.current = false;
     setPlaying(false);
   };
   // Drives the preview from one clock so video, music, fades and transitions stay in sync.
@@ -633,9 +699,11 @@ export function MontageEditor() {
       setPos(t);
       if (t >= clipsTotal) {
         video.current?.pause();
+        syncMusic(t);
       } else sync(t);
       const v = video.current;
-      if (t < clipsTotal && v?.paused && v.readyState >= 2) v.play().catch(() => {});
+      const onImage = byId.get(items[itemAt(items, starts, t)]?.clip_id ?? "")?.category === "image";
+      if (t < clipsTotal && !onImage && v?.paused && v.readyState >= 2) v.play().catch(() => {});
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -675,7 +743,75 @@ export function MontageEditor() {
     setDrag(null);
   };
 
-  const preset = (id: PresetId) => setM((x) => applyPreset(x, id, (it) => byId.get(it.clip_id)));
+  useEffect(() => {
+    setMusicDur(null);
+    if (!m.music || beatsRaw?.path === m.music) return;
+    let live = true;
+    setBeatBusy(true);
+    api
+      .musicBeats(m.music)
+      .then((b) => live && setBeatsRaw({ path: m.music!, b }))
+      .catch(() => live && setBeatsRaw(null))
+      .finally(() => live && setBeatBusy(false));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.music]);
+  /** Beats in montage time (inside the chosen song range). */
+  const beatsFor = (x: Montage) =>
+    beatsRaw && beatsRaw.path === x.music
+      ? beatsRaw.b
+          .filter(([b]) => b >= x.music_start_s && (x.music_end_s === null || b <= x.music_end_s))
+          .map(([b, s]) => ({ t: (x.music_offset_s ?? 0) + b - x.music_start_s, s }))
+      : [];
+  const beats = beatsFor(m);
+  const syncToBeats = (x: Montage): Montage => {
+    const bs = beatsFor(x);
+    if (!bs.length) return x;
+    const live = x.items.filter((i) => byId.has(i.clip_id));
+    return {
+      ...x,
+      items: beatSync(live, bs, {
+        len: itemLen,
+        localOf,
+        dur: (it) => {
+          const c = byId.get(it.clip_id);
+          return c?.category === "image" ? 30 : Math.max(it.out_s, c?.duration_s ?? it.out_s);
+        },
+      }),
+    };
+  };
+  // The frag movie preset also cuts to the music's beats when a track is loaded.
+  const preset = (id: PresetId) =>
+    setM((x) => {
+      const y = applyPreset(x, id, (it) => byId.get(it.clip_id));
+      return id === "hype" && x.music ? syncToBeats(y) : y;
+    });
+  const setText = (id: string, patch: Partial<TextLayer>) => setM((x) => ({ ...x, texts: x.texts.map((l) => (l.id === id ? { ...l, ...patch } : l)) }));
+  const addText = () => {
+    const l = { ...titleLayer(t("Your text")), start_s: Math.round(pos * 10) / 10, y: 0.82, size: 0.06 };
+    setM((x) => ({ ...x, texts: [...x.texts, l] }));
+    setSelText(l.id);
+  };
+  const addMedia = async () => {
+    const f = await open({ multiple: true, filters: [{ name: t("Video or image"), extensions: ["mp4", "mov", "mkv", "webm", "avi", "png", "jpg", "jpeg", "webp", "bmp"] }] });
+    const files = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
+    for (const path of files) {
+      try {
+        const info = await api.probeMedia(path);
+        const x: ExtMedia = { id: `ext-${newId()}`, path, kind: info.kind, name: path.split(/[\\/]/).pop() ?? path, duration_s: info.duration_s };
+        const len = Math.round((info.kind === "image" ? 3 : info.duration_s) * 100) / 100;
+        setM((mm) => ({
+          ...mm,
+          media: [...(mm.media ?? []), x],
+          items: [...mm.items, { clip_id: x.id, in_s: 0, out_s: len, speed: 1, transition: mm.items.length ? "fade" : "cut", transition_s: 0.4, kill_slowmo: false, kill_times: [] }],
+        }));
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+    }
+  };
 
   async function exportMontage() {
     pause();
@@ -709,6 +845,11 @@ export function MontageEditor() {
             className="mt-2 h-8 w-full rounded-lg border border-line bg-s2 px-2.5 text-[12px] outline-none focus:border-accent"
           />
         </div>
+        <div className="border-b border-line p-2">
+          <Button size="sm" icon={ImagePlus} className="w-full" onClick={addMedia}>
+            {t("Add video / image")}
+          </Button>
+        </div>
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
           {visible.length === 0 && <p className="p-3 text-center text-[12px] text-muted">{t("Generate clips first; they appear here.")}</p>}
           {visible.map((c) => (
@@ -733,7 +874,7 @@ export function MontageEditor() {
       <div className="flex min-h-0 flex-col gap-3">
         <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden rounded-xl border border-line bg-black [container-type:size]">
           {/* 16:9 stage, so bars, title and fades sit on the picture like in the export. */}
-          <div className="relative aspect-video" style={{ width: "min(100cqw, 100cqh * 16 / 9)" }}>
+          <div ref={stage} className="relative aspect-video [container-type:size]" style={{ width: "min(100cqw, 100cqh * 16 / 9)" }}>
           <video
             ref={video}
             playsInline
@@ -744,17 +885,44 @@ export function MontageEditor() {
               filter: `saturate(${m.saturation}) contrast(${m.contrast}) brightness(${1 + m.brightness}) sepia(${Math.max(0, m.temperature) / 250}) hue-rotate(${Math.min(0, m.temperature) / 8}deg)`,
             }}
           />
-          {musicUrl && <audio ref={audio} src={musicUrl} preload="auto" />}
+          {cur >= 0 && byId.get(items[cur].clip_id)?.category === "image" && (
+            <img src={convertFileSrc(byId.get(items[cur].clip_id)!.path)} alt="" className="absolute inset-0 size-full bg-black object-contain" />
+          )}
+          {musicUrl && <audio ref={audio} src={musicUrl} preload="auto" onLoadedMetadata={(e) => setMusicDur(e.currentTarget.duration || null)} />}
           {boardIdx >= 0 && <img src={boards[boardIdx]} alt={t("Final scoreboard")} className="absolute inset-0 size-full object-contain" />}
           <div className="pointer-events-none absolute inset-0" style={{ background: overlay.color, opacity: overlay.a }} />
-          {m.intro_text.trim() && items.length > 0 && pos < 3.2 && (
-            <div
-              className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center text-[clamp(18px,4vw,44px)] font-bold text-white [text-shadow:0_2px_8px_rgba(0,0,0,.8)]"
-              style={{ opacity: pos < 0.4 ? pos / 0.4 : pos < 2.6 ? 1 : Math.max(0, (3.2 - pos) / 0.6) }}
-            >
-              {m.intro_text}
-            </div>
-          )}
+          {items.length > 0 &&
+            (m.texts ?? []).map((l) => {
+              const lt = pos - l.start_s;
+              if (!l.text.trim() || lt < 0 || lt > l.dur_s) return null;
+              const fd = Math.min(l.dur_s / 4, 0.4);
+              const op = lt < fd ? lt / fd : lt > l.dur_s - fd ? (l.dur_s - lt) / fd : 1;
+              return (
+                <div
+                  key={l.id}
+                  title={t("Drag to move")}
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setSelText(l.id);
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!e.currentTarget.hasPointerCapture(e.pointerId) || !stage.current) return;
+                    const r = stage.current.getBoundingClientRect();
+                    const cl = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+                    setText(l.id, { x: cl((e.clientX - r.left) / r.width), y: cl((e.clientY - r.top) / r.height) });
+                  }}
+                  className={clsx(
+                    "absolute -translate-x-1/2 -translate-y-1/2 cursor-move px-1 text-center leading-none font-bold whitespace-pre [text-shadow:0_0_3px_#000,0_2px_8px_rgba(0,0,0,.8)]",
+                    selText === l.id && "outline-1 outline-white/60 outline-dashed",
+                  )}
+                  style={{ left: `${l.x * 100}%`, top: `${l.y * 100}%`, fontSize: `${l.size * 100}cqh`, color: l.color, opacity: op }}
+                >
+                  {l.text}
+                </div>
+              );
+            })}
           {items.length === 0 && (
             <div className="absolute inset-0 grid place-items-center text-center">
               <div>
@@ -897,6 +1065,23 @@ export function MontageEditor() {
             })}
             {items.length === 0 && <p className="self-center px-2 text-[12px] text-muted">{t("Timeline is empty. Click a clip in the media bin, then drag to reorder.")}</p>}
           </div>
+          {items.length > 0 && (
+            <div className="mt-3 border-t border-line pt-2">
+              <Tracks
+                total={total}
+                starts={starts}
+                pos={pos}
+                onSeek={(x) => (seekTo(x), setSel(itemAt(items, starts, x)))}
+                music={m.music ? { name: m.music.split(/[\\/]/).pop() ?? "", offset: m.music_offset_s ?? 0, start: m.music_start_s, end: m.music_end_s, dur: musicDur } : null}
+                onMusic={(p) => set(p)}
+                beats={beats}
+                texts={m.texts ?? []}
+                selText={selText}
+                onSelText={setSelText}
+                onText={setText}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -1019,11 +1204,55 @@ export function MontageEditor() {
                     <p className="mt-1 text-[11px] text-warning">{t("The range is shorter than the montage; music ends early.")}</p>
                   )}
                 </div>
+                <div className="flex items-center gap-2 text-[12px]">
+                  <span className="text-muted">{t("Starts on the timeline at")}</span>
+                  <TimeInput label={t("Music position")} placeholder="0:00" value={m.music_offset_s ?? 0} onChange={(v) => set({ music_offset_s: v ?? 0 })} />
+                </div>
+                <Button size="sm" variant="primary" icon={AudioLines} className="w-full" loading={beatBusy} disabled={!items.length || !beats.length} onClick={() => setM((x) => syncToBeats(x))}>
+                  {t("Cut clips to the beat")}
+                </Button>
+                <p className="text-[11px] text-faint">
+                  {beatBusy ? t("Analysing the music…") : beats.length ? t("{n} beats found. Kills and cuts are moved onto the hits.", { n: beats.length }) : t("No beats found in the chosen range.")}
+                </p>
                 <Slider label={t("Music fade in")} min={0} max={10} step={0.25} value={m.music_fade_in_s} fmt={(v) => `${v}s`} onChange={(v) => set({ music_fade_in_s: v })} />
                 <Slider label={t("Music fade out")} min={0} max={10} step={0.25} value={m.music_fade_out_s} fmt={(v) => `${v}s`} onChange={(v) => set({ music_fade_out_s: v })} />
               </>
             )}
             <Slider label={t("Game audio")} min={0} max={2} step={0.05} value={m.game_volume} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set({ game_volume: v })} />
+          </Section>
+
+          <Section title={t("Text")} icon={Type}>
+            <Button size="sm" icon={Plus} className="w-full" disabled={!items.length} onClick={addText}>
+              {t("Add text at playhead")}
+            </Button>
+            {(m.texts ?? []).map((l) => (
+              <div key={l.id} className={clsx("rounded-lg border p-2", selText === l.id ? "border-accent" : "border-line")} onClick={() => setSelText(l.id)}>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={l.text}
+                    maxLength={200}
+                    onChange={(e) => setText(l.id, { text: e.target.value })}
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-s2 px-2.5 text-[12px] outline-none focus:border-accent"
+                  />
+                  <input type="color" aria-label={t("Color")} value={l.color} onChange={(e) => setText(l.id, { color: e.target.value })} className="h-8 w-8 shrink-0 cursor-pointer rounded border border-line bg-s2" />
+                  <IconButton icon={Trash2} label={t("Remove text")} onClick={() => setM((x) => ({ ...x, texts: x.texts.filter((y) => y.id !== l.id) }))} />
+                </div>
+                {selText === l.id && (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex items-center gap-2 text-[12px]">
+                      <span className="text-muted">{t("From")}</span>
+                      <TimeInput label={t("Text start")} placeholder="0:00" value={l.start_s} onChange={(v) => setText(l.id, { start_s: v ?? 0 })} />
+                      <span className="text-muted">{t("for")}</span>
+                      <TimeInput label={t("Text length")} placeholder="3" value={l.dur_s} onChange={(v) => setText(l.id, { dur_s: Math.max(0.3, v ?? 3) })} />
+                    </div>
+                    <Slider label={t("Size")} min={0.02} max={0.3} step={0.005} value={l.size} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { size: v })} />
+                    <Slider label={t("Horizontal position")} min={0} max={1} step={0.01} value={l.x} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { x: v })} />
+                    <Slider label={t("Vertical position")} min={0} max={1} step={0.01} value={l.y} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { y: v })} />
+                    <p className="text-[11px] text-faint">{t("Tip: drag the text on the preview to place it.")}</p>
+                  </div>
+                )}
+              </div>
+            ))}
           </Section>
 
           <Section title={t("Style")} icon={Sparkles}>
@@ -1088,18 +1317,8 @@ export function MontageEditor() {
             <Field label={t("Cinematic bars")}>
               <Switch label={t("Cinematic bars")} checked={m.letterbox} onChange={(letterbox) => set({ letterbox })} />
             </Field>
-            <Slider label={t("Fade in")} min={0} max={5} step={0.25} value={m.fade_in_s} fmt={(v) => `${v}s`} onChange={(v) => set({ fade_in_s: v })} />
-            <Slider label={t("Fade out")} min={0} max={5} step={0.25} value={m.fade_out_s} fmt={(v) => `${v}s`} onChange={(v) => set({ fade_out_s: v })} />
-            <div>
-              <p className="mb-1 text-[12px] text-muted">{t("Title card")}</p>
-              <input
-                value={m.intro_text}
-                maxLength={80}
-                onChange={(e) => set({ intro_text: e.target.value })}
-                placeholder={t("e.g. fame — Mirage highlights")}
-                className="h-8 w-full rounded-lg border border-line bg-s2 px-2.5 text-[12px] outline-none focus:border-accent"
-              />
-            </div>
+            <Slider label={t("Fade in")} min={0} max={10} step={0.25} value={m.fade_in_s} fmt={(v) => `${v}s`} onChange={(v) => set({ fade_in_s: v })} />
+            <Slider label={t("Fade out")} min={0} max={10} step={0.25} value={m.fade_out_s} fmt={(v) => `${v}s`} onChange={(v) => set({ fade_out_s: v })} />
           </Section>
 
           <Section title={t("Export")} icon={Square}>

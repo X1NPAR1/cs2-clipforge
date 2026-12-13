@@ -9,7 +9,7 @@ use crate::settings::{Codec, Encoder, RenderSettings};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn cmd(exe: &Path) -> Command {
+pub(crate) fn cmd(exe: &Path) -> Command {
     let mut c = Command::new(exe);
     #[cfg(windows)]
     {
