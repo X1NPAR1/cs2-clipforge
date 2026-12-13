@@ -124,6 +124,23 @@ pub struct TextLayer {
     pub size: f64,
     /// "#rrggbb".
     pub color: String,
+    /// Image layer: picture shown instead of text (`size` is then its height fraction).
+    #[serde(default)]
+    pub image: Option<String>,
+    /// Custom fade in / out (s); `None` = automatic short fade.
+    #[serde(default)]
+    pub fade_in_s: Option<f64>,
+    #[serde(default)]
+    pub fade_out_s: Option<f64>,
+}
+
+impl TextLayer {
+    /// Fade-in and fade-out lengths, never overlapping.
+    fn fades(&self) -> (f64, f64) {
+        let auto = (self.dur_s / 4.0).min(0.4);
+        let half = self.dur_s / 2.0;
+        (self.fade_in_s.unwrap_or(auto).clamp(0.0, half), self.fade_out_s.unwrap_or(auto).clamp(0.0, half))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -207,8 +224,16 @@ pub fn validate(m: &Montage) -> Result<(), String> {
     }
     for t in &m.texts {
         let hex = t.color.len() == 7 && t.color.starts_with('#') && t.color[1..].chars().all(|c| c.is_ascii_hexdigit());
-        if t.text.chars().count() > 200 || t.dur_s < 0.2 || t.start_s < 0.0 || !(0.0..=1.0).contains(&t.x) || !(0.0..=1.0).contains(&t.y) || !(0.02..=0.3).contains(&t.size) || !hex {
+        let max_size = if t.image.is_some() { 1.0 } else { 0.3 };
+        let fades_ok = [t.fade_in_s, t.fade_out_s].iter().flatten().all(|f| (0.0..=10.0).contains(f));
+        if t.text.chars().count() > 200 || t.dur_s < 0.2 || t.start_s < 0.0 || !(0.0..=1.0).contains(&t.x) || !(0.0..=1.0).contains(&t.y) || !(0.02..=max_size).contains(&t.size) || !hex || !fades_ok {
             return Err("A text layer has invalid settings.".into());
+        }
+        if let Some(img) = &t.image {
+            let ext = Path::new(img).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !["png", "jpg", "jpeg", "webp", "bmp"].contains(&ext.as_str()) || !Path::new(img).is_file() {
+                return Err("An image layer file is missing or not an image.".into());
+            }
         }
     }
     if !(0.0..=600.0).contains(&m.music_offset_s) {
@@ -309,6 +334,13 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
         }
         a.extend(["-i".into(), mu.display().to_string()]);
     }
+    // Image layers: looped stills, after all other inputs.
+    let img_base = inputs.len() + m.scoreboards.len() + usize::from(music.is_some());
+    let images: Vec<&TextLayer> = m.texts.iter().filter(|t| t.image.is_some()).collect();
+    for l in &images {
+        a.extend(["-loop".into(), "1".into(), "-framerate".into(), m.fps.to_string(), "-t".into(), format!("{:.3}", l.start_s + l.dur_s + 0.1)]);
+        a.extend(["-i".into(), l.image.clone().unwrap_or_default()]);
+    }
     let (lens, total) = timeline(m);
     let (w, h, fps) = (m.width, m.height, m.fps);
     let mut g: Vec<String> = vec![];
@@ -376,12 +408,13 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
             (h / 12).max(24)
         ));
     }
-    for tl in m.texts.iter().filter(|t| !t.text.trim().is_empty()) {
+    for tl in m.texts.iter().filter(|t| t.image.is_none() && !t.text.trim().is_empty()) {
         let font = font.map(|f| format!("fontfile='{}':", f.display().to_string().replace('\\', "/").replace(':', "\\:"))).unwrap_or_default();
         let (st, en) = (tl.start_s, tl.start_s + tl.dur_s);
-        let fd = (tl.dur_s / 4.0).min(0.4);
+        let (fi, fo) = tl.fades();
+        let (fi, fo) = (fi.max(0.001), fo.max(0.001));
         vf.push(format!(
-            "drawtext={font}text='{}':fontsize={}:fontcolor=0x{}:borderw=3:bordercolor=black@0.6:x=w*{:.4}-text_w/2:y=h*{:.4}-text_h/2:alpha='if(lt(t,{st:.3}+{fd:.3}),(t-{st:.3})/{fd:.3},if(gt(t,{en:.3}-{fd:.3}),({en:.3}-t)/{fd:.3},1))':enable='between(t,{st:.3},{en:.3})'",
+            "drawtext={font}text='{}':fontsize={}:fontcolor=0x{}:borderw=3:bordercolor=black@0.6:x=w*{:.4}-text_w/2:y=h*{:.4}-text_h/2:alpha='if(lt(t,{st:.3}+{fi:.3}),(t-{st:.3})/{fi:.3},if(gt(t,{en:.3}-{fo:.3}),({en:.3}-t)/{fo:.3},1))':enable='between(t,{st:.3},{en:.3})'",
             drawtext_escape(tl.text.trim()),
             ((h as f64) * tl.size).round().max(10.0) as u32,
             &tl.color[1..],
@@ -398,7 +431,27 @@ pub fn ffmpeg_args(m: &Montage, inputs: &[Input], music: Option<&Path>, font: Op
     }
     // Grade, bars and title apply to the gameplay only; scoreboards stay clean.
     vf.push("settb=AVTB".into());
-    g.push(format!("[{vlab}]{}[vgraded]", vf.join(",")));
+    g.push(format!("[{vlab}]{}[vgraded0]", vf.join(",")));
+    // Image layers on top of the graded gameplay, with their own fades.
+    let mut glab = "vgraded0".to_string();
+    for (k, l) in images.iter().enumerate() {
+        let (st, en) = (l.start_s, l.start_s + l.dur_s);
+        let (fi, fo) = l.fades();
+        let mut f = vec![format!("scale=-2:{}", ((h as f64) * l.size).round().max(2.0) as u32), "format=rgba".to_string()];
+        if fi > 0.0 {
+            f.push(format!("fade=t=in:st={st:.3}:d={fi:.3}:alpha=1"));
+        }
+        if fo > 0.0 {
+            f.push(format!("fade=t=out:st={:.3}:d={fo:.3}:alpha=1", en - fo));
+        }
+        g.push(format!("[{}:v]{}[im{k}]", img_base + k, f.join(",")));
+        g.push(format!(
+            "[{glab}][im{k}]overlay=x=W*{:.4}-w/2:y=H*{:.4}-h/2:eof_action=pass:enable='between(t,{st:.3},{en:.3})',format=yuv420p[ov{k}]",
+            l.x, l.y
+        ));
+        glab = format!("ov{k}");
+    }
+    g.push(format!("[{glab}]settb=AVTB[vgraded]"));
     let (mut vlab, mut alab) = ("vgraded".to_string(), alab);
     let mut acc = clips_length(m);
     for (j, _) in m.scoreboards.iter().enumerate() {
@@ -594,7 +647,7 @@ mod tests {
     #[test]
     fn text_layers_music_offset_and_images() {
         let mut m = montage(vec![item("cut", 1.0), item("cut", 1.0)]);
-        m.texts = vec![TextLayer { text: "XANTARES".into(), start_s: 1.0, dur_s: 2.0, x: 0.5, y: 0.8, size: 0.08, color: "#ffcc00".into() }];
+        m.texts = vec![TextLayer { text: "XANTARES".into(), start_s: 1.0, dur_s: 2.0, x: 0.5, y: 0.8, size: 0.08, color: "#ffcc00".into(), image: None, fade_in_s: None, fade_out_s: None }];
         m.music_offset_s = 2.5;
         let inputs = [Input { path: "a.png".into(), has_audio: false, image: true }, Input { path: "b.mp4".into(), has_audio: true, image: false }];
         let a = ffmpeg_args(&m, &inputs, Some(Path::new("m.mp3")), None, Path::new("o.mp4"));
@@ -765,7 +818,7 @@ mod render_check {
         m.scoreboards = vec![d.join("s.webm").display().to_string()];
         m.scoreboard_s = 4.0;
         m.music_offset_s = 1.5;
-        m.texts = vec![TextLayer { text: "XANTARES - Mirage".into(), start_s: 0.5, dur_s: 3.0, x: 0.5, y: 0.8, size: 0.07, color: "#ffd400".into() }];
+        m.texts = vec![TextLayer { text: "XANTARES - Mirage".into(), start_s: 0.5, dur_s: 3.0, x: 0.5, y: 0.8, size: 0.07, color: "#ffd400".into(), image: None, fade_in_s: None, fade_out_s: None }];
         let mut items = m.items.clone();
         items.push(MontageItem { clip_id: "img".into(), in_s: 0.0, out_s: 2.0, speed: 1.0, transition: "fade".into(), transition_s: 0.4, kill_slowmo: false, kill_times: vec![], tail_slow_s: 0.0 });
         m.items = items;
@@ -810,6 +863,8 @@ mod batch_check {
         m.fade_out_s = 2.0;
         m.letterbox = true;
         m.scoreboards = vec![dir.join("b.webm").display().to_string()];
+        m.texts = vec![TextLayer { text: String::new(), start_s: 3.0, dur_s: 4.0, x: 0.8, y: 0.2, size: 0.2, color: "#ffffff".into(), image: Some(dir.join("logo.png").display().to_string()), fade_in_s: Some(1.0), fade_out_s: Some(1.0) }];
+        validate(&m).unwrap();
         let inputs: Vec<Input> = m.items.iter().map(|_| Input { path: dir.join("c.mp4"), has_audio: true, image: false }).collect();
         let out = dir.join("batched.mp4");
         render_montage(&ff, &m, &inputs, None, None, &out, &|_| {}).unwrap();

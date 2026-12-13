@@ -522,4 +522,6 @@ export const tr: Record<string, string> = {
   "Delete": "Sil",
   "Go to clip": "Klibe git",
   "Reset music trim": "Müzik kırpmasını sıfırla",
+  "Image": "Görsel",
+  "Add image at playhead": "Oynatma noktasına görsel ekle",
 };

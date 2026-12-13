@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Music, Skull, Type } from "lucide-react";
+import { ImageIcon, Music, Skull, Type } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../lib/i18n";
 import type { TextLayer } from "../../lib/types";
@@ -210,7 +210,7 @@ export function Tracks({
               style={{ left: x.start_s * pps, width: Math.max(10, x.dur_s * pps) }}
             >
               <span className="pointer-events-none absolute top-0.5 left-1.5 flex items-center gap-1 truncate text-[10px] text-white/90">
-                <Type className="size-3" /> {x.text || "…"}
+                {x.image ? <ImageIcon className="size-3" /> : <Type className="size-3" />} {x.image ? x.image.split(/[\/]/).pop() : x.text || "…"}
               </span>
               <div onPointerDown={(e) => grab(e, { kind: "text-right", id: x.id, x: e.clientX, orig: x })} className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-warning/70" />
             </div>

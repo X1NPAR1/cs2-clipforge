@@ -108,6 +108,12 @@ const PRESETS: [PresetId, string, string][] = [
 ];
 
 const newId = () => Math.random().toString(36).slice(2, 10);
+/** Fade-in / fade-out of a layer (same rule as the exporter). */
+export function layerFades(l: TextLayer): [number, number] {
+  const auto = Math.min(l.dur_s / 4, 0.4);
+  const half = l.dur_s / 2;
+  return [Math.min(half, Math.max(0, l.fade_in_s ?? auto)), Math.min(half, Math.max(0, l.fade_out_s ?? auto))];
+}
 export const titleLayer = (text: string): TextLayer => ({ id: newId(), text, start_s: 0, dur_s: 3.2, x: 0.5, y: 0.5, size: 0.085, color: "#ffffff" });
 /** Keeps the user's text layers; adds a title card when there is none. */
 const withTitle = (x: Montage, title: string): TextLayer[] => (x.texts?.length ? x.texts : title ? [titleLayer(title)] : []);
@@ -907,6 +913,13 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
     setM((x) => ({ ...x, texts: [...x.texts, l] }));
     setSelText(l.id);
   };
+  const addImageLayer = async () => {
+    const f = await open({ multiple: false, filters: [{ name: t("Image"), extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }] });
+    if (typeof f !== "string") return;
+    const l: TextLayer = { ...titleLayer(""), image: f, start_s: Math.round(pos * 10) / 10, dur_s: 4, x: 0.5, y: 0.5, size: 0.3, fade_in_s: 0.5, fade_out_s: 0.5 };
+    setM((x) => ({ ...x, texts: [...x.texts, l] }));
+    setSelText(l.id);
+  };
   const addMedia = async () => {
     const f = await open({ multiple: true, filters: [{ name: t("Video or image"), extensions: ["mp4", "mov", "mkv", "webm", "avi", "png", "jpg", "jpeg", "webp", "bmp"] }] });
     const files = Array.isArray(f) ? f : typeof f === "string" ? [f] : [];
@@ -1024,9 +1037,9 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
           {items.length > 0 &&
             (m.texts ?? []).map((l) => {
               const lt = pos - l.start_s;
-              if (!l.text.trim() || lt < 0 || lt > l.dur_s) return null;
-              const fd = Math.min(l.dur_s / 4, 0.4);
-              const op = lt < fd ? lt / fd : lt > l.dur_s - fd ? (l.dur_s - lt) / fd : 1;
+              if ((!l.image && !l.text.trim()) || lt < 0 || lt > l.dur_s) return null;
+              const [fi, fo] = layerFades(l);
+              const op = Math.max(0, Math.min(1, fi && lt < fi ? lt / fi : fo && lt > l.dur_s - fo ? (l.dur_s - lt) / fo : 1));
               return (
                 <div
                   key={l.id}
@@ -1056,7 +1069,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                   )}
                   style={{ left: `${l.x * 100}%`, top: `${l.y * 100}%`, fontSize: `${l.size * 100}cqh`, color: l.color, opacity: op }}
                 >
-                  {l.text}
+                  {l.image ? <img src={convertFileSrc(l.image)} alt="" draggable={false} style={{ height: `${l.size * 100}cqh` }} className="max-w-none" /> : l.text}
                 </div>
               );
             })}
@@ -1391,9 +1404,18 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
             <Button size="sm" icon={Plus} className="w-full" disabled={!items.length} onClick={addText}>
               {t("Add text at playhead")}
             </Button>
+            <Button size="sm" icon={ImagePlus} className="w-full" disabled={!items.length} onClick={addImageLayer}>
+              {t("Add image at playhead")}
+            </Button>
             {(m.texts ?? []).map((l) => (
               <div key={l.id} className={clsx("rounded-lg border p-2", selText === l.id ? "border-accent" : "border-line")} onClick={() => setSelText(l.id)}>
                 <div className="flex items-center gap-1.5">
+                  {l.image ? (
+                    <span className="flex h-8 min-w-0 flex-1 items-center gap-1.5 truncate text-[12px]">
+                      <ImagePlus className="size-3.5 shrink-0 text-muted" /> {l.image.split(/[\/]/).pop()}
+                    </span>
+                  ) : (
+                    <>
                   <input
                     value={l.text}
                     maxLength={200}
@@ -1401,6 +1423,8 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                     className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-s2 px-2.5 text-[12px] outline-none focus:border-accent"
                   />
                   <input type="color" aria-label={t("Color")} value={l.color} onChange={(e) => setText(l.id, { color: e.target.value })} className="h-8 w-8 shrink-0 cursor-pointer rounded border border-line bg-s2" />
+                                      </>
+                  )}
                   <IconButton icon={Trash2} label={t("Remove text")} onClick={(e) => (e.stopPropagation(), removeText(l.id))} />
                 </div>
                 {selText === l.id && (
@@ -1411,7 +1435,9 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                       <span className="text-muted">{t("for")}</span>
                       <TimeInput label={t("Text length")} placeholder="3" value={l.dur_s} onChange={(v) => setText(l.id, { dur_s: Math.max(0.3, v ?? 3) })} />
                     </div>
-                    <Slider label={t("Size")} min={0.02} max={0.3} step={0.005} value={l.size} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { size: v })} />
+                    <Slider label={t("Fade in")} min={0} max={5} step={0.1} value={layerFades(l)[0]} fmt={(v) => `${v.toFixed(1)}s`} onChange={(v) => setText(l.id, { fade_in_s: v })} />
+                    <Slider label={t("Fade out")} min={0} max={5} step={0.1} value={layerFades(l)[1]} fmt={(v) => `${v.toFixed(1)}s`} onChange={(v) => setText(l.id, { fade_out_s: v })} />
+                    <Slider label={t("Size")} min={0.02} max={l.image ? 1 : 0.3} step={0.005} value={l.size} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { size: v })} />
                     <Slider label={t("Horizontal position")} min={0} max={1} step={0.01} value={l.x} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { x: v })} />
                     <Slider label={t("Vertical position")} min={0} max={1} step={0.01} value={l.y} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setText(l.id, { y: v })} />
                     <p className="text-[11px] text-faint">{t("Tip: drag the text on the preview to place it.")}</p>

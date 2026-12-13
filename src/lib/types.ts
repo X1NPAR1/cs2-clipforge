@@ -291,6 +291,11 @@ export interface TextLayer {
   /** Font height as a fraction of the frame height. */
   size: number;
   color: string;
+  /** Image layer: picture path (size = height fraction). */
+  image?: string | null;
+  /** Custom fades (s); unset = automatic short fade. */
+  fade_in_s?: number | null;
+  fade_out_s?: number | null;
 }
 
 export interface ExtMedia {
