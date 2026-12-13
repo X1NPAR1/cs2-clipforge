@@ -9,7 +9,7 @@ import { mapName } from "../../lib/format";
  * gradient with the map's name.
  */
 const cache = new Map<string, Promise<string | null>>();
-function mapImage(map: string): Promise<string | null> {
+export function mapImage(map: string): Promise<string | null> {
   let p = cache.get(map);
   if (!p) {
     p = invoke<string | null>("map_image", { map })

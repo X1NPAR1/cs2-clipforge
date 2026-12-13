@@ -23,22 +23,87 @@ const T_COL = "#e0a33b";
 const CT_COL = "#5d9cec";
 const font = (px: number, weight = 600) => `${weight} ${px}px "Segoe UI", "Inter", system-ui, sans-serif`;
 
-function canvas(): [HTMLCanvasElement, CanvasRenderingContext2D] {
+let BG: HTMLImageElement | null = null;
+
+function canvas(label: string): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement("canvas");
   c.width = W;
   c.height = H;
   const g = c.getContext("2d")!;
-  const bg = g.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, "#090b12");
-  bg.addColorStop(1, "#161a2a");
-  g.fillStyle = bg;
+  g.fillStyle = "#06070c";
   g.fillRect(0, 0, W, H);
-  const glow = g.createRadialGradient(W / 2, 0, 50, W / 2, 0, 1000);
-  glow.addColorStop(0, "rgba(139,92,246,0.25)");
-  glow.addColorStop(1, "rgba(139,92,246,0)");
-  g.fillStyle = glow;
+  if (BG) {
+    // Map artwork, blurred and dimmed, as a cover background.
+    const k = Math.max(W / BG.width, H / BG.height) * 1.08;
+    const iw = BG.width * k;
+    const ih = BG.height * k;
+    g.save();
+    g.filter = "blur(22px) brightness(0.38) saturate(1.25)";
+    g.drawImage(BG, (W - iw) / 2, (H - ih) / 2, iw, ih);
+    g.restore();
+  }
+  const shade = g.createLinearGradient(0, 0, 0, H);
+  shade.addColorStop(0, "rgba(6,7,12,0.55)");
+  shade.addColorStop(0.5, "rgba(6,7,12,0.35)");
+  shade.addColorStop(1, "rgba(6,7,12,0.92)");
+  g.fillStyle = shade;
   g.fillRect(0, 0, W, H);
+  const glow = (x: number, y: number, r: number, col: string) => {
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, col);
+    gr.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, W, H);
+  };
+  glow(260, 80, 900, "rgba(139,92,246,0.30)");
+  glow(W - 200, H - 60, 800, "rgba(34,211,238,0.14)");
+  // Fine grid.
+  g.strokeStyle = "rgba(255,255,255,0.025)";
+  g.lineWidth = 1;
+  for (let x = 0; x < W; x += 64) {
+    g.beginPath();
+    g.moveTo(x + 0.5, 0);
+    g.lineTo(x + 0.5, H);
+    g.stroke();
+  }
+  for (let y = 0; y < H; y += 64) {
+    g.beginPath();
+    g.moveTo(0, y + 0.5);
+    g.lineTo(W, y + 0.5);
+    g.stroke();
+  }
+  // Header strip.
+  const bar = g.createLinearGradient(120, 0, 520, 0);
+  bar.addColorStop(0, ACCENT);
+  bar.addColorStop(1, "rgba(139,92,246,0)");
+  g.fillStyle = bar;
+  g.fillRect(120, 34, 400, 3);
+  g.font = font(18, 800);
+  g.fillStyle = "rgba(255,255,255,0.75)";
+  g.textAlign = "left";
+  if ("letterSpacing" in g) (g as unknown as { letterSpacing: string }).letterSpacing = "4px";
+  g.fillText("CS2 CLIPFORGE", 120, 70);
+  g.textAlign = "right";
+  g.fillStyle = "rgba(255,255,255,0.5)";
+  g.fillText(label.toUpperCase(), W - 120, 70);
+  if ("letterSpacing" in g) (g as unknown as { letterSpacing: string }).letterSpacing = "0px";
   return [c, g];
+}
+
+/** Glass panel: translucent fill, hairline border, light top edge. */
+function panel(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number, fill = "rgba(255,255,255,0.05)") {
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.35)";
+  g.shadowBlur = 24;
+  g.shadowOffsetY = 8;
+  g.fillStyle = fill;
+  rr(g, x, y, w, h, r);
+  g.fill();
+  g.restore();
+  g.strokeStyle = "rgba(255,255,255,0.09)";
+  g.lineWidth = 1;
+  rr(g, x + 0.5, y + 0.5, w - 1, h - 1, r);
+  g.stroke();
 }
 
 function rr(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -65,15 +130,10 @@ const winnerOf = (d: MatchDetail) => (d.score_ct === d.score_t ? null : d.score_
 const fmtDate = (s: string | null) => (s ? new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "");
 const fmtMin = (sec: number) => `${Math.round(sec / 60)} ${t("min")}`;
 
-function footer(g: CanvasRenderingContext2D, label: string) {
-  text(g, label, W - 120, H - 36, 18, "rgba(255,255,255,0.3)", "right", 500);
-}
-
 /** Scene 1: CS2 TAB-style scoreboard for one map. */
 function scoreboard(r: MapResult, highlight: string | null, idx: number, count: number): string {
-  const [c, g] = canvas();
   const d = r.detail;
-  text(g, `${count > 1 ? `${t("Map")} ${idx + 1} · ` : ""}${mapName(d.map).toUpperCase()}`, W / 2, 68, 26, "rgba(255,255,255,0.55)", "center");
+  const [c, g] = canvas(`${count > 1 ? `${t("Map")} ${idx + 1} · ` : ""}${mapName(d.map)} · ${t("Scoreboard")}`);
   const tWon = d.score_t > d.score_ct;
   const ctWon = d.score_ct > d.score_t;
   text(g, String(d.score_t), W / 2 - 40, 165, 88, tWon ? WIN : ctWon ? LOSE : "#fff", "right", 800);
@@ -100,9 +160,7 @@ function scoreboard(r: MapResult, highlight: string | null, idx: number, count: 
     const x0 = 120;
     const x1 = W - 120;
     const color = side === "t" ? T_COL : CT_COL;
-    g.fillStyle = "rgba(255,255,255,0.05)";
-    rr(g, x0, top, x1 - x0, 62, 12);
-    g.fill();
+    panel(g, x0, top, x1 - x0, 62, 12, "rgba(255,255,255,0.07)");
     g.fillStyle = color;
     g.fillRect(x0, top, 8, 62);
     text(g, teamName(d, side), x0 + 30, top + 42, 30, "#fff", "left", 700);
@@ -117,9 +175,7 @@ function scoreboard(r: MapResult, highlight: string | null, idx: number, count: 
     const team = r.stats.filter((p) => p.start_side === side).sort((a, b) => kda(b) - kda(a) || b.kills - a.kills);
     for (const p of team) {
       const me = highlight !== null && p.name === highlight;
-      g.fillStyle = me ? "rgba(139,92,246,0.28)" : "rgba(255,255,255,0.03)";
-      rr(g, x0, y, x1 - x0, 54, 10);
-      g.fill();
+      panel(g, x0, y, x1 - x0, 54, 10, me ? "rgba(139,92,246,0.30)" : "rgba(255,255,255,0.045)");
       if (me) {
         g.strokeStyle = ACCENT;
         g.lineWidth = 3;
@@ -136,13 +192,12 @@ function scoreboard(r: MapResult, highlight: string | null, idx: number, count: 
   };
   drawTeam("t", 230);
   drawTeam("ct", 620);
-  footer(g, t("Scoreboard"));
   return c.toDataURL("image/png");
 }
 
 /** Scene 2: who won, every map's score, date and length. */
 function result(maps: MapResult[]): string {
-  const [c, g] = canvas();
+  const [c, g] = canvas(t("Result"));
   const wins = new Map<string, number>();
   for (const m of maps) {
     const w = winnerOf(m.detail);
@@ -157,9 +212,7 @@ function result(maps: MapResult[]): string {
   const rowH = Math.min(150, 480 / maps.length);
   maps.forEach((m, i) => {
     const d = m.detail;
-    g.fillStyle = "rgba(255,255,255,0.05)";
-    rr(g, 360, y, W - 720, rowH - 20, 16);
-    g.fill();
+    panel(g, 360, y, W - 720, rowH - 20, 16, "rgba(255,255,255,0.06)");
     const mid = y + (rowH - 20) / 2;
     text(g, `${maps.length > 1 ? `${t("Map")} ${i + 1} · ` : ""}${mapName(d.map)}`, 400, mid - 6, 34, "#fff", "left", 700);
     const sub = [fmtDate(d.demo_date), d.duration_s ? fmtMin(d.duration_s) : ""].filter(Boolean).join(" · ");
@@ -170,7 +223,6 @@ function result(maps: MapResult[]): string {
     text(g, `${w ?? t("Draw")}  ${hi}–${lo}`, W - 400, mid + 12, 40, w === champion ? WIN : "#fff", "right", 800);
     y += rowH;
   });
-  footer(g, t("Result"));
   return c.toDataURL("image/png");
 }
 
@@ -209,7 +261,7 @@ const rating = (a: Agg) => a.ratingRounds / Math.max(1, a.rounds);
 
 /** Scene 3: MVP. */
 function mvp(maps: MapResult[]): string {
-  const [c, g] = canvas();
+  const [c, g] = canvas(t("Most valuable player"));
   const best = aggregate(maps)[0];
   if (!best) return c.toDataURL("image/png");
   text(g, "MVP", W / 2, 250, 64, ACCENT, "center", 800);
@@ -228,22 +280,19 @@ function mvp(maps: MapResult[]): string {
   const x0 = W / 2 - (cells.length * cw) / 2;
   cells.forEach(([label, val], i) => {
     const x = x0 + i * cw;
-    g.fillStyle = "rgba(255,255,255,0.06)";
-    rr(g, x + 10, 590, cw - 20, 170, 16);
-    g.fill();
+    panel(g, x + 10, 590, cw - 20, 170, 16, "rgba(255,255,255,0.07)");
     text(g, val, x + cw / 2, 690, 60, label === "RATING" ? WIN : "#fff", "center", 800);
     text(g, label, x + cw / 2, 735, 20, "rgba(255,255,255,0.5)", "center", 700);
   });
   if (maps.length > 1) text(g, t("Over {n} maps", { n: maps.length }), W / 2, 840, 26, "rgba(255,255,255,0.5)", "center", 500);
-  footer(g, t("Most valuable player"));
   return c.toDataURL("image/png");
 }
 
 /** Scene 4: top 10 over every map, green (1st) → red (10th). */
 function top10(maps: MapResult[]): string {
-  const [c, g] = canvas();
+  const [c, g] = canvas(t("Player ranking"));
   const list = aggregate(maps).slice(0, 10);
-  text(g, maps.length > 1 ? t("Top 10 players · {n} maps", { n: maps.length }) : t("Top 10 players"), W / 2, 90, 44, "#fff", "center", 800);
+  text(g, maps.length > 1 ? t("Top 10 players · {n} maps", { n: maps.length }) : t("Top 10 players"), W / 2, 122, 44, "#fff", "center", 800);
   const cols: [string, number, (a: Agg) => string][] = [
     ["K", 1000, (a) => String(a.kills)],
     ["D", 1100, (a) => String(a.deaths)],
@@ -253,13 +302,17 @@ function top10(maps: MapResult[]): string {
     ["ADR", 1570, (a) => (a.dmg / Math.max(1, a.rounds)).toFixed(0)],
     ["RATING", 1720, (a) => rating(a).toFixed(2)],
   ];
-  for (const [h, x] of cols) text(g, h, x, 160, 20, "rgba(255,255,255,0.45)", "center", 700);
-  const rowH = 84;
+  for (const [h, x] of cols) text(g, h, x, 180, 20, "rgba(255,255,255,0.45)", "center", 700);
+  const rowH = 82;
   list.forEach((a, i) => {
-    const y = 180 + i * rowH;
+    const y = 198 + i * rowH;
     // Hue 130 (green) for 1st → 0 (red) for 10th.
     const hue = Math.round(130 - (130 * i) / Math.max(1, 9));
-    g.fillStyle = `hsla(${hue}, 70%, 45%, 0.28)`;
+    const band = g.createLinearGradient(150, 0, W - 150, 0);
+    band.addColorStop(0, `hsla(${hue}, 75%, 45%, 0.42)`);
+    band.addColorStop(1, `hsla(${hue}, 75%, 45%, 0.08)`);
+    panel(g, 150, y, W - 300, rowH - 12, 14, "rgba(255,255,255,0.03)");
+    g.fillStyle = band;
     rr(g, 150, y, W - 300, rowH - 12, 14);
     g.fill();
     g.fillStyle = `hsl(${hue}, 70%, 50%)`;
@@ -271,11 +324,47 @@ function top10(maps: MapResult[]): string {
     text(g, a.team, 260, mid + 22, 17, "rgba(255,255,255,0.5)", "left", 500);
     for (const [h, x, v] of cols) text(g, v(a), x, mid, 28, h === "RATING" ? `hsl(${hue}, 75%, 65%)` : "rgba(255,255,255,0.92)", "center", 700);
   });
-  footer(g, t("Player ranking"));
   return c.toDataURL("image/png");
 }
 
-export function renderEsportsScenes(maps: MapResult[], highlight: string | null): string[] {
+function loadImage(src: string | null): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  return new Promise((res) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => res(img);
+    img.onerror = () => res(null);
+    img.src = src;
+  });
+}
+
+/** Draws a scene; if the map art taints the canvas, the scene is redrawn without it. */
+function safe(draw: () => string): string {
+  try {
+    return draw();
+  } catch {
+    const keep = BG;
+    BG = null;
+    try {
+      return draw();
+    } finally {
+      BG = keep;
+    }
+  }
+}
+
+/** `art(map)` returns a URL of the map's artwork (or null). */
+export async function renderEsportsScenes(maps: MapResult[], highlight: string | null, art?: (map: string) => Promise<string | null>): Promise<string[]> {
   if (!maps.length) return [];
-  return [...maps.map((m, i) => scoreboard(m, highlight, i, maps.length)), result(maps), mvp(maps), top10(maps)];
+  const imgs = await Promise.all(maps.map((m) => (art ? art(m.detail.map).then(loadImage) : Promise.resolve(null))));
+  const out: string[] = [];
+  maps.forEach((m, i) => {
+    BG = imgs[i];
+    out.push(safe(() => scoreboard(m, highlight, i, maps.length)));
+  });
+  // Summary scenes use the last map's art (the decider).
+  BG = imgs[imgs.length - 1];
+  out.push(safe(() => result(maps)), safe(() => mvp(maps)), safe(() => top10(maps)));
+  BG = null;
+  return out;
 }

@@ -34,6 +34,7 @@ import { api, errorMessage } from "../../lib/ipc";
 import type { Clip, ExtMedia, Montage, MontageItem, TextLayer } from "../../lib/types";
 import { beatSync } from "./beatsync";
 import { Tracks } from "./Tracks";
+import { mapImage } from "../matches/MapTile";
 import { renderEsportsScenes, type MapResult } from "./esports";
 import { YoutubeSuggest } from "../ai/YoutubeSuggest";
 
@@ -600,7 +601,8 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
       // Highlight the player whose POV appears most in the montage.
       const names = items.map((it) => byId.get(it.clip_id)).filter((c) => c?.match_id && c.pov === "user").map((c) => c!.pov_name);
       const top = names.sort((a, b) => names.filter((n) => n === b).length - names.filter((n) => n === a).length)[0] ?? null;
-      if (live) setBoards(renderEsportsScenes(maps, top));
+      const scenes = await renderEsportsScenes(maps, top, mapImage);
+      if (live) setBoards(scenes);
     })();
     return () => {
       live = false;
