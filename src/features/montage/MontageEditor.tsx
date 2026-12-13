@@ -628,6 +628,18 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
     c.getContext("2d")!.drawImage(scenes[boardIdx].frame(local), 0, 0);
   }, [boardIdx, pos, scenes, clipsTotal, boardStep]);
   const starts = useMemo(() => startsOf(items), [items]);
+  // Kill / death moments of every clip, placed on the montage timeline.
+  const marks = useMemo(() => {
+    const out: { t: number; kind: "kill" | "death" }[] = [];
+    items.forEach((it, i) => {
+      const c = byId.get(it.clip_id);
+      const put = (ks: number[] | undefined, kind: "kill" | "death") =>
+        (ks ?? []).filter((k) => k >= it.in_s && k <= it.out_s).forEach((k) => out.push({ t: starts[i] + localOf(it, k), kind }));
+      put(c?.kill_times, "kill");
+      put(c?.death_times, "death");
+    });
+    return out;
+  }, [items, starts, byId]);
   const cur = items.length ? itemAt(items, starts, Math.min(pos, total)) : -1;
   const overlay = items.length ? overlayAt(m, items, starts, pos, total) : { color: "#000", a: 0 };
   const musicUrl = m.music ? convertFileSrc(m.music) : undefined;
@@ -1008,7 +1020,8 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
           </Button>
         </div>
         {/* Timeline */}
-        <div className="overflow-x-auto rounded-xl border border-line bg-s1 p-3">
+        <div className="min-w-0 rounded-xl border border-line bg-s1 p-3">
+          <div className="overflow-x-auto">
           <div
             className={clsx("flex min-h-[92px] items-stretch gap-0", drag?.moved && "cursor-grabbing select-none")}
             onPointerMove={(e) => {
@@ -1098,6 +1111,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
             })}
             {items.length === 0 && <p className="self-center px-2 text-[12px] text-muted">{t("Timeline is empty. Click a clip in the media bin, then drag to reorder.")}</p>}
           </div>
+          </div>
           {items.length > 0 && (
             <div className="mt-3 border-t border-line pt-2">
               <Tracks
@@ -1108,6 +1122,7 @@ export function MontageEditor({ draftKey = DRAFT_KEY }: { draftKey?: string }) {
                 music={m.music ? { name: m.music.split(/[\\/]/).pop() ?? "", offset: m.music_offset_s ?? 0, start: m.music_start_s, end: m.music_end_s, dur: musicDur } : null}
                 onMusic={(p) => set(p)}
                 beats={beats}
+                marks={marks}
                 texts={m.texts ?? []}
                 selText={selText}
                 onSelText={setSelText}

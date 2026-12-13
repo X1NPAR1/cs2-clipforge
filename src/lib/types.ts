@@ -183,6 +183,7 @@ export interface Clip {
   weapon: string;
   tags: string[];
   kill_times?: number[];
+  death_times?: number[];
   duration_s: number;
   width: number;
   height: number;

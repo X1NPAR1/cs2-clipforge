@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Music, Type } from "lucide-react";
+import { Music, Skull, Type } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../lib/i18n";
 import type { TextLayer } from "../../lib/types";
@@ -27,6 +27,7 @@ export function Tracks({
   music,
   onMusic,
   beats,
+  marks,
   texts,
   selText,
   onSelText,
@@ -39,6 +40,7 @@ export function Tracks({
   music: MusicTrack | null;
   onMusic: (patch: { music_offset_s?: number; music_start_s?: number; music_end_s?: number | null }) => void;
   beats: { t: number; s: number }[];
+  marks: { t: number; kind: "kill" | "death" }[];
   texts: TextLayer[];
   selText: string | null;
   onSelText: (id: string) => void;
@@ -47,21 +49,49 @@ export function Tracks({
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(600);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const [scrubbing, setScrubbing] = useState(false);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
     const ro = new ResizeObserver(() => setW(el.clientWidth));
     ro.observe(el);
-    return () => ro.disconnect();
+    // Ctrl + wheel zooms around the cursor (non-passive so the page itself does not zoom).
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const z0 = zoomRef.current;
+      const z1 = Math.min(40, Math.max(1, z0 * (e.deltaY < 0 ? 1.25 : 0.8)));
+      if (z1 === z0) return;
+      const x = e.clientX - el.getBoundingClientRect().left;
+      const at = (el.scrollLeft + x) / z0;
+      setZoom(z1);
+      requestAnimationFrame(() => (el.scrollLeft = at * z1 - x));
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("wheel", wheel);
+    };
   }, []);
 
   const mEnd = music ? (music.end ?? music.dur ?? music.start + total) : 0;
   const mLen = music ? Math.max(0, mEnd - music.start) : 0;
   const span = Math.max(total, music ? music.offset + mLen : 0, ...texts.map((x) => x.start_s + x.dur_s), 5) + 1;
-  const pps = w / span;
+  const pps = (w / span) * zoom;
+  // Ruler step that keeps labels ~70 px apart.
+  const step = [1, 2, 5, 10, 15, 30, 60].find((v) => v * pps >= 70) ?? 120;
+  const seekAt = (clientX: number) => {
+    const el = box.current!;
+    const x = clientX - el.getBoundingClientRect().left + el.scrollLeft;
+    onSeek(Math.max(0, Math.min(total, x / pps)));
+  };
   const round = (v: number) => Math.round(v * 100) / 100;
 
   const move = (e: React.PointerEvent) => {
+    if (scrubbing) return seekAt(e.clientX);
     if (!drag) return;
     const d = (e.clientX - drag.x) / pps;
     if (drag.kind.startsWith("music") && music) {
@@ -93,22 +123,25 @@ export function Tracks({
   return (
     <div
       ref={box}
-      className={clsx("relative select-none", drag && "cursor-grabbing")}
+      title={t("Click to jump · Ctrl + wheel to zoom")}
+      className={clsx("relative overflow-x-auto overflow-y-hidden select-none", drag && "cursor-grabbing")}
+      onPointerDown={(e) => {
+        // Empty space anywhere on the timeline seeks (and scrubs while held).
+        if (e.button !== 0) return;
+        box.current?.setPointerCapture(e.pointerId);
+        setScrubbing(true);
+        seekAt(e.clientX);
+      }}
       onPointerMove={move}
-      onPointerUp={() => setDrag(null)}
-      onPointerCancel={() => setDrag(null)}
+      onPointerUp={() => (setDrag(null), setScrubbing(false))}
+      onPointerCancel={() => (setDrag(null), setScrubbing(false))}
     >
-      {/* Ruler: click to seek. */}
-      <div
-        className="relative mb-1 h-4 cursor-pointer"
-        onPointerDown={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          onSeek(Math.min(total, (e.clientX - r.left) / pps));
-        }}
-      >
-        {Array.from({ length: Math.ceil(span / 5) }, (_, i) => (
-          <span key={i} className="tabular absolute top-0 text-[9px] text-faint" style={{ left: i * 5 * pps }}>
-            {Math.floor((i * 5) / 60)}:{String((i * 5) % 60).padStart(2, "0")}
+      <div className="relative cursor-pointer" style={{ width: Math.max(w, span * pps) }}>
+      {/* Ruler */}
+      <div className="relative mb-1 h-4 border-b border-line/60">
+        {Array.from({ length: Math.ceil(span / step) + 1 }, (_, i) => (
+          <span key={i} className="tabular absolute top-0 h-full border-l border-line/60 pl-1 text-[9px] leading-none text-faint" style={{ left: i * step * pps }}>
+            {Math.floor((i * step) / 60)}:{String((i * step) % 60).padStart(2, "0")}
           </span>
         ))}
       </div>
@@ -118,6 +151,21 @@ export function Tracks({
           <div className="absolute inset-y-0 left-0 rounded-md bg-accent/25" style={{ width: total * pps }} />
           {starts.slice(1).map((s, i) => (
             <div key={i} className="absolute inset-y-0 w-px bg-accent" style={{ left: s * pps }} />
+          ))}
+        </div>
+        {/* Kills (white skulls) and deaths (red skulls) */}
+        <div className={clsx(lane, "h-6")}>
+          {marks.map((k, i) => (
+            <button
+              key={i}
+              type="button"
+              title={`${k.kind === "kill" ? t("Kill") : t("Death")} · ${Math.floor(k.t / 60)}:${(k.t % 60).toFixed(1).padStart(4, "0")}`}
+              onPointerDown={(e) => (e.stopPropagation(), onSeek(Math.max(0, k.t - 1)))}
+              className="absolute top-1/2 grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/60 transition hover:scale-125"
+              style={{ left: k.t * pps }}
+            >
+              <Skull className={clsx("size-3.5", k.kind === "kill" ? "text-white" : "text-red-500")} />
+            </button>
           ))}
         </div>
         {/* Music */}
@@ -164,7 +212,10 @@ export function Tracks({
         </div>
       </div>
       {/* Playhead */}
-      <div className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white/80" style={{ left: pos * pps }} />
+      <div className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white/80" style={{ left: pos * pps }}>
+        <div className="absolute -top-0.5 -left-[5px] size-3 rotate-45 rounded-[2px] bg-white" />
+      </div>
+      </div>
     </div>
   );
 }

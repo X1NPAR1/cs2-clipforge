@@ -514,4 +514,6 @@ export const tr: Record<string, string> = {
   "Current version {v}": "Mevcut sürüm {v}",
   "Update now": "Şimdi güncelle",
   "Recording end scene {i}/{n}…": "Bitiş sahnesi kaydediliyor {i}/{n}…",
+  "Click to jump · Ctrl + wheel to zoom": "Tıkla: o ana git · Ctrl + tekerlek: yakınlaştır",
+  "Death": "Ölüm",
 };

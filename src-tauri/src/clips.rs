@@ -107,6 +107,7 @@ pub fn trim(db: &Db, ffmpeg: &Path, id: &str, start: f64, end: f64, dir: &Path) 
         path: out.display().to_string(),
         thumbnail: if thumb_ok { thumb.map(|t| t.display().to_string()) } else { c.thumbnail.clone() },
         kill_times: c.kill_times.iter().map(|k| k - start).filter(|k| (0.0..=end - start).contains(k)).collect(),
+        death_times: c.death_times.iter().map(|k| k - start).filter(|k| (0.0..=end - start).contains(k)).collect(),
         duration_s: p.duration_s,
         size_bytes: std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0),
         created_at: chrono::Utc::now().to_rfc3339(),

@@ -241,6 +241,7 @@ async fn render_montage(app: AppHandle, state: State<'_, AppState>, montage: mon
         weapon: String::new(),
         tags: vec!["montage".into()],
         kill_times: vec![],
+        death_times: vec![],
         duration_s: p.duration_s,
         width: p.width,
         height: p.height,

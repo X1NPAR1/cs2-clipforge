@@ -75,6 +75,9 @@ pub struct Clip {
     /// Kill moments in seconds from the clip start (used for slow motion and thumbnails).
     #[serde(default)]
     pub kill_times: Vec<f64>,
+    /// Moments the POV player dies, in seconds from the clip start.
+    #[serde(default)]
+    pub death_times: Vec<f64>,
     pub duration_s: f64,
     pub width: u32,
     pub height: u32,
@@ -411,6 +414,7 @@ fn execute(
         });
         let thumb = match_dir.join("Thumbnails").join(format!("{stem}.jpg"));
         let mut kill_times: Vec<f64> = c.kill_ticks.iter().map(|t| (*t - c.start_tick) as f64 / parsed.data.tick_rate).filter(|t| *t >= 0.0).collect();
+        let mut death_times: Vec<f64> = parsed.data.kills.iter().filter(|k| k.victim == c.pov_steamid && k.tick >= c.start_tick && k.tick <= c.end_tick).map(|k| (k.tick - c.start_tick) as f64 / parsed.data.tick_rate).collect();
         let mut tags = c.tags.clone();
         // Optional slow motion around each kill, baked into the recorded clip.
         let result = result.and_then(|p| {
@@ -420,6 +424,7 @@ fn execute(
             let segs = media::speed_segments(0.0, p.duration_s, &kill_times, req.render.slowmo_speed);
             media::apply_slowmo(&tools.ffmpeg, &out, &segs, p.has_audio, &req.render, &encoder)?;
             kill_times = kill_times.iter().map(|t| media::remap_time(&segs, *t)).collect();
+            death_times = death_times.iter().map(|t| media::remap_time(&segs, *t)).collect();
             tags.push("slowmo".into());
             media::probe(&tools.ffmpeg, &out)
         });
@@ -439,6 +444,7 @@ fn execute(
                 weapon: c.weapon.clone(),
                 tags: tags.clone(),
                 kill_times: kill_times.clone(),
+                death_times: death_times.clone(),
                 duration_s: p.duration_s,
                 width: p.width,
                 height: p.height,
@@ -465,6 +471,7 @@ fn execute(
                     weapon: c.weapon.clone(),
                     tags: c.tags.clone(),
                     kill_times: vec![],
+                    death_times: vec![],
                     duration_s: planned,
                     width: req.render.width,
                     height: req.render.height,
@@ -518,6 +525,7 @@ fn execute(
             weapon: String::new(),
             tags: vec!["recap".into()],
             kill_times: vec![],
+            death_times: vec![],
             duration_s: p.duration_s,
             width: p.width,
             height: p.height,
