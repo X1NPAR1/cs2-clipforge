@@ -30,6 +30,9 @@ pub struct RenderSettings {
     pub encoder: Encoder,
     pub crf: u32,
     pub audio: bool,
+    /// Record with CS2 behind other windows and muted on the speakers.
+    #[serde(default = "yes")]
+    pub background: bool,
     pub show_hud: bool,
     #[serde(default = "default_killfeed")]
     pub killfeed: clipforge_cs2::Killfeed,
@@ -113,6 +116,7 @@ impl AppSettings {
                 encoder: Encoder::Auto,
                 crf: 18,
                 audio: true,
+                background: true,
                 show_hud: true,
                 killfeed: default_killfeed(),
                 killfeed_player_only: true,

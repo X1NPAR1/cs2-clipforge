@@ -6,6 +6,7 @@
 //! * The session is closed with `quit` after the last segment; the user never plays in it.
 //! * Only `cfg/clipforge_*.cfg` files are written into the game folder and they are removed afterwards.
 
+pub mod background;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -86,6 +87,8 @@ pub struct SessionConfig {
     /// When set, the kill feed only lists this player's kills (the highlighted player).
     pub killfeed_player: Option<u64>,
     pub audio: bool,
+    /// Keep CS2 behind other windows and mute it on the speakers while recording.
+    pub background: bool,
     pub tick_rate: f64,
     /// Validated `CSGO-…` share code applied to every POV; `None` keeps CS2's crosshair.
     pub crosshair_code: Option<String>,
@@ -168,6 +171,9 @@ pub fn build_cfgs(cfg: &SessionConfig, session_id: &str) -> Vec<(String, String)
         "cl_hud_telemetry_serverrecvmargin_graph_show 0".into(),
         "r_show_build_info 0".into(),
         "cl_trueview_show_status 0".into(),
+        // Record at full speed and with sound even when the window is not focused.
+        "engine_no_focus_sleep 0".into(),
+        "snd_mute_losefocus 0".into(),
         "mirv_streams record screen enabled 1".into(),
         format!("mirv_streams record startMovieWav {}", u8::from(cfg.audio)),
         format!("mirv_streams record fps {}", cfg.fps),
@@ -276,6 +282,12 @@ pub fn cs2_running() -> bool {
     sys.processes().values().any(|p| p.name().eq_ignore_ascii_case("cs2.exe"))
 }
 
+fn cs2_pid() -> Option<u32> {
+    use sysinfo::{ProcessRefreshKind, RefreshKind, System};
+    let sys = System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()));
+    sys.processes().values().find(|p| p.name().eq_ignore_ascii_case("cs2.exe")).map(|p| p.pid().as_u32())
+}
+
 fn kill_cs2() {
     use sysinfo::{ProcessRefreshKind, RefreshKind, System};
     let sys = System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()));
@@ -338,10 +350,19 @@ pub fn record(tools: &Tools, cfg: &SessionConfig, session_id: &str, cancel: &dyn
     let timeout = Duration::from_secs_f64(150.0 + footage * 4.0);
     let t0 = Instant::now();
     let mut seen = false;
+    let user_window = background::foreground();
+    let (mut hidden, mut muted) = (false, false);
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let running = cs2_running();
         seen |= running;
+        if cfg.background && running && !(hidden && muted) {
+            if let Some(pid) = cs2_pid() {
+                // CS2 raises itself again while loading; keep pushing it back for a while.
+                hidden = background::send_to_back(pid, user_window) && t0.elapsed() > Duration::from_secs(25);
+                muted = muted || background::mute(pid);
+            }
+        }
         if seen && !running {
             break;
         }
@@ -375,6 +396,7 @@ mod tests {
             killfeed: Killfeed::Persistent,
             killfeed_player: Some(76561198000000001),
             audio: true,
+            background: true,
             tick_rate: 64.0,
             crosshair_code: None,
             segments: vec![

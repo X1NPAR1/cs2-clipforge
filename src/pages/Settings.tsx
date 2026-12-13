@@ -134,6 +134,9 @@ export function Settings() {
           <Field label={t("Game audio")}>
             <Switch label={t("Record game audio")} checked={r.audio} onChange={(audio) => update((s) => ({ ...s, render: { ...s.render, audio } }))} />
           </Field>
+          <Field label={t("Record in background")} hint={t("Only CS2's own picture and sound are recorded; you can keep using your PC")}>
+            <Switch label={t("Record in background")} checked={r.background} onChange={(background) => update((s) => ({ ...s, render: { ...s.render, background } }))} />
+          </Field>
           <Field label={t("Show HUD in clips")} hint={t("Off records clean footage without the HUD")}>
             <Switch label={t("Show HUD")} checked={r.show_hud} onChange={(show_hud) => update((s) => ({ ...s, render: { ...s.render, show_hud } }))} />
           </Field>

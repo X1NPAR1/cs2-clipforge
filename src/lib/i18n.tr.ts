@@ -373,4 +373,8 @@ export const tr: Record<string, string> = {
   "No downloaded demos found in the CS2 folder.": "CS2 klasöründe indirilmiş demo bulunamadı.",
   "Pick a match and download its demo straight into ClipForge.": "Maçı seç, demosunu doğrudan ClipForge'a indir.",
   "Connect Steam / FACEIT": "Steam / FACEIT bağla",
+  "Record in background": "Arka planda kaydet",
+  "CS2 stays behind your windows and is muted on your speakers; its own picture and sound are recorded": "CS2 pencerelerinin arkasında kalır ve hoparlörde sessizdir; yalnızca CS2'nin kendi görüntüsü ve sesi kaydedilir",
+  "CS2 opens in front while recording": "Kayıt sırasında CS2 önde açılır",
+  "Only CS2's own picture and sound are recorded; you can keep using your PC": "Yalnızca CS2'nin görüntüsü ve sesi kaydedilir; bilgisayarını kullanmaya devam edebilirsin",
 };

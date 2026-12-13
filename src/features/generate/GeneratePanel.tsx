@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Clock, Crosshair, Eye, EyeOff, Layers, Play, Skull, Swords, UsersRound, type LucideIcon } from "lucide-react";
+import { Clock, Crosshair, Eye, EyeOff, Layers, MonitorDown, Play, Skull, Swords, UsersRound, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useApp } from "../../app/store";
 import { Button, Card, CardHeader, ErrorBanner, NumberField, Select, Spinner, Switch, Tag } from "../../components/ui";
@@ -233,6 +233,9 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
                 )}
                 </>
                 )}
+                <Row icon={MonitorDown} title={t("Record in background")} hint={r.background ? t("CS2 stays behind your windows and is muted on your speakers; its own picture and sound are recorded") : t("CS2 opens in front while recording")}>
+                  <Switch label={t("Record in background")} checked={r.background} onChange={(background) => setRender({ background })} />
+                </Row>
                 <Row icon={r.show_hud ? Eye : EyeOff} title={t("Show HUD")} hint={r.show_hud ? t("HUD visible in clips") : t("Clean clips — HUD hidden while recording")}>
                   <Switch label={t("Show HUD in clips")} checked={r.show_hud} onChange={(show_hud) => setRender({ show_hud })} />
                 </Row>

@@ -121,6 +121,7 @@ export interface RenderSettings {
   crf: number;
   audio: boolean;
   show_hud: boolean;
+  background: boolean;
   killfeed: "hidden" | "normal" | "persistent";
   killfeed_player_only: boolean;
   crosshair_code: string | null;

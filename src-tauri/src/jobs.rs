@@ -321,6 +321,7 @@ fn execute(
         killfeed: req.render.killfeed,
         killfeed_player: (req.render.killfeed_player_only && req.plan.mode != clipforge_domain::ClipMode::MatchRecap).then_some(req.player),
         audio: req.render.audio,
+        background: req.render.background,
         tick_rate: parsed.data.tick_rate,
         crosshair_code: req.render.crosshair_code.clone(),
         segments: segments.clone(),
