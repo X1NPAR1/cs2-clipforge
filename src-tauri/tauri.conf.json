@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://*.faceit-cdn.net https://*.faceit.com https://avatars.steamstatic.com https://*.akamaihd.net; media-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": ["$VIDEO/**", "$HOME/**", "**/*.mp4", "**/*.jpg", "**/*.jpeg", "**/*.png", "**/*.webp", "**/*.bmp", "$APPLOCALDATA/cache/**"]
