@@ -57,8 +57,10 @@ function FaceitCard() {
     }
   }
 
+  const [needsBrowser, setNeedsBrowser] = useState<string | null>(null);
   async function download(id: string) {
     setError(null);
+    setNeedsBrowser(null);
     setBusy({ id, got: 0, total: 0 });
     try {
       const m = await api.faceitDownload(id);
@@ -66,9 +68,25 @@ function FaceitCard() {
       selectMatch(m.id);
       go("home");
     } catch (e) {
-      setError(errorMessage(e));
+      const msg = errorMessage(e);
+      if (msg.startsWith("FACEIT_NEEDS_BROWSER|")) {
+        setNeedsBrowser(id);
+        setError(msg.split("|")[1]);
+      } else setError(msg);
     } finally {
       setBusy(null);
+    }
+  }
+  async function importDownloaded(id: string) {
+    setError(null);
+    try {
+      const m = await api.faceitImportDownloaded(id);
+      setNeedsBrowser(null);
+      await loadMatches();
+      selectMatch(m.id);
+      go("home");
+    } catch (e) {
+      setError(errorMessage(e));
     }
   }
 
@@ -141,6 +159,16 @@ function FaceitCard() {
         </>
       )}
       {error && <div className="mt-3"><ErrorBanner message={error} /></div>}
+      {needsBrowser && (
+        <div className="mt-2 flex gap-2">
+          <Button size="sm" variant="primary" onClick={() => api.faceitOpenRoom(needsBrowser).catch((e) => setError(errorMessage(e)))}>
+            Maç odasını aç
+          </Button>
+          <Button size="sm" onClick={() => importDownloaded(needsBrowser)}>
+            İndirilenlerden içe aktar
+          </Button>
+        </div>
+      )}
       {profile && (
         <div className="mt-4 flex min-h-0 flex-1 flex-col">
           <div className="flex items-center gap-3 rounded-lg border border-line bg-s2 p-2.5">

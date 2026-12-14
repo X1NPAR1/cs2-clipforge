@@ -1,3 +1,4 @@
+mod dns;
 mod ai;
 mod avatars;
 mod beats;
@@ -317,6 +318,22 @@ async fn faceit_profile(nickname: String) -> Cmd<integrations::FaceitProfile> {
 }
 
 /// Downloads a FACEIT demo into app data and imports it.
+#[tauri::command]
+fn faceit_open_room(match_id: String) -> Cmd<()> {
+    integrations::open_room(&match_id)
+}
+
+#[tauri::command]
+async fn faceit_import_downloaded(app: AppHandle, match_id: String) -> Cmd<library::MatchSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let dem = integrations::from_downloads(&match_id, &st.app_data.join("demos").join("faceit"))?;
+        library::import(&st.db, &dem)
+    })
+    .await
+    .map_err(|e| AppError::user(e.to_string()))?
+}
+
 #[tauri::command]
 async fn faceit_download(app: AppHandle, match_id: String) -> Cmd<library::MatchSummary> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -648,6 +665,8 @@ pub fn run() {
             faceit_set_key,
             faceit_profile,
             faceit_download,
+            faceit_open_room,
+            faceit_import_downloaded,
             local_demos,
             save_scoreboard,
             probe_media,

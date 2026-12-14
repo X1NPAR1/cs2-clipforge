@@ -32,6 +32,8 @@ export const api = {
   listMatches: () => invoke<MatchSummary[]>("list_matches"),
   getMatch: (id: string) => invoke<MatchDetail>("get_match", { id }),
   removeMatch: (id: string) => invoke<void>("remove_match", { id }),
+  faceitOpenRoom: (matchId: string) => invoke<void>("faceit_open_room", { matchId }),
+  faceitImportDownloaded: (matchId: string) => invoke<MatchSummary>("faceit_import_downloaded", { matchId }),
 
   planClips: (matchId: string, player: SteamId, plan: PlanSettings) =>
     invoke<ClipPlan>("plan_clips_cmd", { matchId, player, plan }),

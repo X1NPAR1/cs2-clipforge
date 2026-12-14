@@ -47,6 +47,7 @@ fn http(timeout: u64) -> AppResult<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .user_agent(concat!("CS2-ClipForge/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(timeout))
+        .dns_resolver(std::sync::Arc::new(crate::dns::FallbackResolver))
         .build()
         .map_err(|e| AppError::user(format!("Network error: {e}")))
 }
@@ -156,16 +157,20 @@ pub fn download(match_id: &str, dir: &Path, progress: &dyn Fn(u64, u64)) -> AppR
         return Err(AppError::user("Unexpected demo location returned by FACEIT."));
     }
     // Downloads API → signed URL. Keys without Downloads access fall back to the raw URL.
-    let signed = c
-        .post("https://open.faceit.com/download/v2/demos/download-url")
-        .bearer_auth(&key)
-        .json(&serde_json::json!({ "resource_url": resource }))
-        .send()
+    let signed_resp = c.post("https://open.faceit.com/download/v2/demos/download-url").bearer_auth(&key).json(&serde_json::json!({ "resource_url": resource })).send();
+    let signed_status = signed_resp.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
+    let signed = signed_resp
         .ok()
         .filter(|r| r.status().is_success())
         .and_then(|r| r.json::<serde_json::Value>().ok())
         .and_then(|v| v["payload"]["download_url"].as_str().map(String::from));
-    let url = signed.unwrap_or(resource);
+    tracing::info!(signed_status, has_signed = signed.is_some(), "faceit download url");
+    // FACEIT's raw demo hosts are not public any more: without a signed link the file cannot be fetched.
+    let Some(url) = signed else {
+        return Err(AppError::user(format!(
+            "FACEIT_NEEDS_BROWSER|FACEIT did not give a download link (HTTP {signed_status}). Your API key needs Downloads API access (developers.faceit.com). Meanwhile: open the match room, download the demo there and import the file."
+        )));
+    };
 
     std::fs::create_dir_all(dir)?;
     let big = http(1800)?;
@@ -205,6 +210,40 @@ pub fn download(match_id: &str, dir: &Path, progress: &dyn Fn(u64, u64)) -> AppR
     let res = decompress(&raw, &out);
     let _ = std::fs::remove_file(&raw);
     res?;
+    Ok(out)
+}
+
+/// Opens the FACEIT match room in the default browser (the demo can be downloaded there).
+pub fn open_room(match_id: &str) -> AppResult<()> {
+    if !safe_id(match_id) {
+        return Err(AppError::user("Invalid match id."));
+    }
+    std::process::Command::new("explorer").arg(format!("https://www.faceit.com/en/cs2/room/{match_id}")).spawn()?;
+    Ok(())
+}
+
+/// Finds the newest demo for `match_id` in the user's Downloads folder (downloaded in the
+/// browser), unpacks it into `dir` and returns the `.dem` path.
+pub fn from_downloads(match_id: &str, dir: &Path) -> AppResult<PathBuf> {
+    if !safe_id(match_id) {
+        return Err(AppError::user("Invalid match id."));
+    }
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or_else(|| AppError::user("Downloads folder not found."))?;
+    let downloads = home.join("Downloads");
+    let found = std::fs::read_dir(&downloads)
+        .map_err(|_| AppError::user("Downloads folder not found."))?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.contains(&match_id.to_lowercase()) && (n.ends_with(".dem") || n.ends_with(".zst") || n.ends_with(".gz"))
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+    let Some(src) = found else {
+        return Err(AppError::user("No demo for this match in your Downloads folder yet. Download it in the match room first."));
+    };
+    std::fs::create_dir_all(dir)?;
+    let out = dir.join(format!("faceit_{match_id}.dem"));
+    decompress(&src.path(), &out)?;
     Ok(out)
 }
 
