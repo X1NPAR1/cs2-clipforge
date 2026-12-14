@@ -126,6 +126,8 @@ export interface RenderSettings {
   audio: boolean;
   show_hud: boolean;
   broadcast_hud?: boolean;
+  xray?: boolean;
+  crosshair_mode?: "default" | "own" | "pov";
   background: boolean;
   killfeed: "hidden" | "normal" | "persistent";
   killfeed_player_only: boolean;

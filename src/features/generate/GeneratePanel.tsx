@@ -298,6 +298,9 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
                   <Switch label={t("Broadcast HUD")} checked={!!r.broadcast_hud} onChange={(broadcast_hud) => setRender({ broadcast_hud })} />
                 </Row>
                 {r.broadcast_hud && match && <HltvRow matchId={match.id} />}
+                <Row icon={Eye} title={t("X-ray")} hint={t("See players through walls while recording")}>
+                  <Switch label={t("X-ray")} checked={!!r.xray} onChange={(xray) => setRender({ xray })} />
+                </Row>
                 <Row icon={Skull} title={t("Kill feed")} hint={r.killfeed === "persistent" ? t("Kills stay on screen for the whole clip") : r.killfeed === "normal" ? t("Kills fade like in-game") : t("No kill feed")}>
                   <div className="w-36 shrink-0">
                   <Select

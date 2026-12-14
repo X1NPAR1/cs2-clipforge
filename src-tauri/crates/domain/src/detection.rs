@@ -219,6 +219,7 @@ pub(crate) mod tests {
             thru_smoke: false,
             noscope: false,
             attacker_blind: false,
+            in_air: false,
             assister: None,
             assisted_flash: false,
         }

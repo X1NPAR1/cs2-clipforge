@@ -54,7 +54,7 @@ pub struct ParsedDemo {
     pub version: u32,
 }
 
-pub const PARSER_VERSION: u32 = 4;
+pub const PARSER_VERSION: u32 = 5;
 
 /// Port of the parser abstraction so the app never depends on parser types.
 pub trait DemoParser {
@@ -248,6 +248,7 @@ impl DemoParser for DemoParser2 {
                     thru_smoke: f_bool(e, "thrusmoke"),
                     noscope: f_bool(e, "noscope"),
                     attacker_blind: f_bool(e, "attackerblind"),
+                    in_air: f_bool(e, "attackerinair"),
                     assister: f_steamid(e, "assister_steamid"),
                     assisted_flash: f_bool(e, "assistedflash"),
                 })

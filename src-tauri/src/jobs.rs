@@ -332,12 +332,14 @@ fn execute(
         height: req.render.capture_size().1,
         fps: req.render.fps,
         show_hud: req.render.show_hud && !req.render.broadcast_hud,
-        killfeed: req.render.killfeed,
+        xray: req.render.xray,
+        // The broadcast HUD draws its own kill feed; the game's is switched off then.
+        killfeed: if req.render.broadcast_hud { clipforge_cs2::Killfeed::Hidden } else { req.render.killfeed },
         killfeed_player: (req.render.killfeed_player_only && !matches!(req.plan.mode, clipforge_domain::ClipMode::MatchRecap | clipforge_domain::ClipMode::FullMatch)).then_some(req.player),
         audio: req.render.audio,
         background: req.render.background,
         tick_rate: parsed.data.tick_rate,
-        crosshair_code: req.render.crosshair_code.clone(),
+        crosshair_code: req.render.crosshair(),
         segments: segments.clone(),
     };
 
@@ -372,9 +374,13 @@ fn execute(
             info,
             cs2.as_ref().and_then(|d| crate::mapimg::radar(d, &parsed.data.map)),
             cs2.as_ref().map(|d| crate::mapimg::equipment_icons(d)).unwrap_or_default(),
+            (req.render.width, req.render.height),
         )
     });
 
+    // CS2 needs Steam: start it first when it is closed, then wait until it is signed in.
+    set(job, JobState::PreparingPov, "Checking Steam");
+    crate::env::ensure_steam(std::time::Duration::from_secs(180), &|| {})?;
     set(job, JobState::PreparingPov, "Starting an offline CS2 session");
     let total = segments.len();
     let progress_job = Arc::new(Mutex::new(job.clone()));
@@ -446,8 +452,9 @@ fn execute(
         }
         let planned = (c.end_tick - c.start_tick) as f64 / parsed.data.tick_rate;
         let hud_cuts: Vec<(i32, u64)> = if c.switches.is_empty() { vec![(c.start_tick, c.pov_steamid)] } else { c.switches.iter().map(|k| (k.tick, k.target)).collect() };
+        let hud_dims = hud.as_ref().map_or((0, 0), |h| (h.cw, h.ch));
         let mut hud_frames = hud.as_mut().map(|h| crate::hud::frames(h, c.start_tick, planned + 1.0, &hud_cuts));
-        let result = media::finalize_with_hud(&tools.ffmpeg, &take, &out, &req.render, &encoder, hud_frames.as_mut().map(|f| f as &mut dyn Iterator<Item = Vec<u8>>)).and_then(|_| {
+        let result = media::finalize_with_hud(&tools.ffmpeg, &take, &out, &req.render, &encoder, hud_frames.as_mut().map(|f| (f as &mut dyn Iterator<Item = Vec<u8>>, hud_dims.0, hud_dims.1))).and_then(|_| {
             job.state = JobState::Validating;
             emit(app, state, job);
             let p = media::probe(&tools.ffmpeg, &out)?;
@@ -635,6 +642,7 @@ mod full_match_live {
             height: 720,
             fps: 30,
             show_hud: true,
+            xray: false,
             killfeed: clipforge_cs2::Killfeed::Persistent,
             killfeed_player: None,
             audio: false,

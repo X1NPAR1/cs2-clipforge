@@ -103,3 +103,49 @@ mod tests {
         assert_eq!(library_paths(vdf), vec![PathBuf::from("F:\\steam"), PathBuf::from("D:\\SteamLibrary")]);
     }
 }
+
+fn process_running(name: &str) -> bool {
+    use sysinfo::{ProcessRefreshKind, RefreshKind, System};
+    let sys = System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()));
+    sys.processes().values().any(|p| p.name().eq_ignore_ascii_case(name))
+}
+
+/// Logged-in Steam account (registry `ActiveProcess\ActiveUser`, 0 while signed out or starting).
+fn steam_signed_in() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Valve\Steam\ActiveProcess")
+            .ok()
+            .and_then(|k| k.get_value::<u32, _>("ActiveUser").ok())
+            .is_some_and(|u| u != 0)
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+/// Makes sure Steam is running and signed in before CS2 starts. Starts Steam when it is
+/// closed and waits (up to `timeout`) until the user's account is active; the user signs in
+/// themselves if Steam asks.
+pub fn ensure_steam(timeout: std::time::Duration, on_wait: &dyn Fn()) -> Result<(), String> {
+    if process_running("steam.exe") && steam_signed_in() {
+        return Ok(());
+    }
+    if !process_running("steam.exe") {
+        let exe = steam_path().map(|p| p.join("steam.exe")).filter(|p| p.is_file()).ok_or("Steam is not installed (steam.exe not found).")?;
+        std::process::Command::new(exe).arg("-silent").spawn().map_err(|e| format!("Could not start Steam: {e}"))?;
+    }
+    on_wait();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < timeout {
+        if process_running("steam.exe") && steam_signed_in() {
+            // Give Steam a moment to finish starting its services before CS2 asks for them.
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    Err("Steam did not finish starting. Open Steam, sign in, then start again.".into())
+}

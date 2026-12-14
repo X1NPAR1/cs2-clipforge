@@ -63,6 +63,10 @@ pub struct Hud<'a> {
     icons: HashMap<String, String>,
     icon_cache: HashMap<(String, u32), Option<Pixmap>>,
     glyphs: HashMap<(bool, char, u32), (fontdue::Metrics, Vec<u8>)>,
+    /// Output canvas: matches the video's aspect ratio (1080 high when wider than 16:9,
+    /// 1920 wide when narrower); each HUD block is anchored to its own edge/corner.
+    pub cw: u32,
+    pub ch: u32,
     /// steamids of the team that started CT, for score keeping across the side switch.
     team_a: Vec<SteamId>,
 }
@@ -142,6 +146,28 @@ pub fn icon_key(name: &str) -> String {
         "decoy grenade" => "decoy",
         "c4 explosive" => "c4",
         "defuser" => "defuser",
+        "karambit" => "knife_karambit",
+        "m9 bayonet" => "knife_m9_bayonet",
+        "bayonet" => "bayonet",
+        "butterfly knife" => "knife_butterfly",
+        "bowie knife" => "knife_survival_bowie",
+        "falchion knife" => "knife_falchion",
+        "flip knife" => "knife_flip",
+        "gut knife" => "knife_gut",
+        "huntsman knife" => "knife_tactical",
+        "navaja knife" => "knife_gypsy_jackknife",
+        "shadow daggers" => "knife_push",
+        "stiletto knife" => "knife_stiletto",
+        "talon knife" => "knife_widowmaker",
+        "ursus knife" => "knife_ursus",
+        "classic knife" => "knife_css",
+        "paracord knife" => "knife_cord",
+        "survival knife" => "knife_canis",
+        "nomad knife" => "knife_outdoor",
+        "skeleton knife" => "knife_skeleton",
+        "kukri knife" => "knife_kukri",
+        "flashbang_assist" => "flashbang_assist",
+        "icon_headshot" | "blind_kill" | "inairkill" | "noscope" | "penetrate" | "smoke_kill" | "icon_suicide" => return n,
         _ => "knife",
     };
     k.to_string()
@@ -157,7 +183,11 @@ enum Kind {
 }
 
 fn kind(name: &str) -> Kind {
-    match icon_key(name).as_str() {
+    let key = icon_key(name);
+    if key.starts_with("knife") || key == "bayonet" {
+        return Kind::Knife;
+    }
+    match key.as_str() {
         "usp_silencer" | "glock" | "hkp2000" | "p250" | "deagle" | "fiveseven" | "tec9" | "cz75a" | "elite" | "revolver" => Kind::Secondary,
         "hegrenade" | "flashbang" | "smokegrenade" | "molotov" | "incgrenade" | "decoy" => Kind::Grenade,
         "c4" => Kind::Bomb,
@@ -209,7 +239,9 @@ struct Stat {
 }
 
 impl<'a> Hud<'a> {
-    pub fn new(m: &'a MatchData, track: &'a TickTrack, info: HudInfo, radar: Option<Radar>, icons: HashMap<String, String>) -> Option<Self> {
+    pub fn new(m: &'a MatchData, track: &'a TickTrack, info: HudInfo, radar: Option<Radar>, icons: HashMap<String, String>, out: (u32, u32)) -> Option<Self> {
+        let aspect = out.0.max(1) as f64 / out.1.max(1) as f64;
+        let (cw, ch) = if aspect >= 16.0 / 9.0 { (((1080.0 * aspect).round() as u32).max(W), H) } else { (W, ((1920.0 / aspect).round() as u32).max(H)) };
         // Bundled Barlow Condensed (OFL): the bold, narrow broadcast look, same on every PC.
         let fonts = Fonts {
             bold: fontdue::Font::from_bytes(&include_bytes!("../assets/fonts/BarlowCondensed-Bold.ttf")[..], fontdue::FontSettings::default())
@@ -247,7 +279,7 @@ impl<'a> Hud<'a> {
             ((cx - side / 2.0).clamp(0.0, w as f32 - side), (cy - side / 2.0).clamp(0.0, h as f32 - side), side)
         }).unwrap_or((0.0, 0.0, 1024.0));
         let team_a = m.players.iter().filter(|p| p.start_side == Some(Side::Ct)).map(|p| p.steamid).collect();
-        Some(Self { m, track, info, fonts, radar: radar_px, radar_meta, radar_lower, radar_crop, icons, icon_cache: HashMap::new(), glyphs: HashMap::new(), team_a })
+        Some(Self { m, track, info, fonts, radar: radar_px, radar_meta, radar_lower, radar_crop, cw, ch, icons, icon_cache: HashMap::new(), glyphs: HashMap::new(), team_a })
     }
 
     // ---------- drawing primitives ----------
@@ -340,7 +372,9 @@ impl<'a> Hud<'a> {
 
     /// Equipment icon at height `h`, white, optionally mirrored; returns its width.
     fn icon(&mut self, pm: &mut Pixmap, name: &str, x: f32, y: f32, h: u32, alpha: f32, mirror: bool, align: Align) -> f32 {
-        let key = (icon_key(name), h);
+        // Kill events use icon names already ("ak47"); inventories use display names ("AK-47").
+        let bare = name.trim_start_matches("weapon_").to_lowercase();
+        let key = (if self.icons.contains_key(&bare) { bare } else { icon_key(name) }, h);
         if !self.icon_cache.contains_key(&key) {
             let px = self.icons.get(&key.0).and_then(|svg| {
                 let svg = svg.replace("fill=\"#", "data-f=\"#");
@@ -495,8 +529,18 @@ impl<'a> Hud<'a> {
 
     /// Draws one frame. `since_start` drives the entrance animation, `watched` the POV.
     pub fn frame(&mut self, t: Tick, watched: Option<SteamId>, since_start: f64) -> Pixmap {
+        let mut out = Pixmap::new(self.cw, self.ch).expect("pixmap");
         let mut pm = Pixmap::new(W, H).expect("pixmap");
-        let Some((a, b, f)) = self.track.at(t) else { return pm };
+        let (dx, dy) = ((self.cw - W) as i32, (self.ch - H) as i32);
+        // Draws one block into the 1920×1080 layout, then moves it to its anchor.
+        macro_rules! block {
+            ($ox:expr, $oy:expr, $body:expr) => {{
+                pm.fill(Color::TRANSPARENT);
+                $body;
+                out.draw_pixmap($ox, $oy, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }};
+        }
+        let Some((a, b, f)) = self.track.at(t) else { return out };
         let players: Vec<PState> = a
             .iter()
             .map(|s| {
@@ -511,7 +555,7 @@ impl<'a> Hud<'a> {
                 s
             })
             .collect();
-        let Some(round) = self.round_at(t).cloned() else { return pm };
+        let Some(round) = self.round_at(t).cloned() else { return out };
         let tr = self.m.tick_rate;
         let intro = ease(since_start / 0.6);
         let stats = self.stats(t, round.number);
@@ -529,17 +573,21 @@ impl<'a> Hud<'a> {
         tt.sort_by_key(|p| p.steamid);
         let number: HashMap<SteamId, usize> = ct.iter().enumerate().map(|(i, p)| (p.steamid, i + 1)).chain(tt.iter().enumerate().map(|(i, p)| (p.steamid, i + 6))).collect();
 
-        self.minimap(&mut pm, &players, &number, watched, intro);
-        self.scorebar(&mut pm, t, &round, &left_team, &right_team, left_score, right_score, tr, intro);
-        self.alive_box(&mut pm, &ct, &tt, intro);
-        self.team_panel(&mut pm, &ct, &stats, &number, watched, true, &left_team, intro);
-        self.team_panel(&mut pm, &tt, &stats, &number, watched, false, &right_team, intro);
+        block!(0, 0, self.minimap(&mut pm, &players, &number, watched, intro));
+        block!(dx / 2, 0, self.scorebar(&mut pm, t, &round, &left_team, &right_team, left_score, right_score, tr, intro));
+        block!(dx, 0, {
+            self.alive_box(&mut pm, &ct, &tt, intro);
+            self.killfeed(&mut pm, t, tr);
+        });
+        block!(0, dy, self.team_panel(&mut pm, &ct, &stats, &number, watched, true, &left_team, intro));
+        block!(dx, dy, self.team_panel(&mut pm, &tt, &stats, &number, watched, false, &right_team, intro));
         if let Some(w) = watched.and_then(|w| players.iter().find(|p| p.steamid == w && p.alive)) {
             let team = if w.team == 3 { left_team.clone() } else { right_team.clone() };
             let rounds_played = self.m.rounds.iter().filter(|r| r.end_tick <= t).count().max(1);
-            self.watched_box(&mut pm, w, stats.get(&w.steamid).copied().unwrap_or_default(), rounds_played, &team, intro);
+            let st = stats.get(&w.steamid).copied().unwrap_or_default();
+            block!(dx / 2, dy, self.watched_box(&mut pm, w, st, rounds_played, &team, intro));
         }
-        pm
+        out
     }
 
     fn minimap(&mut self, pm: &mut Pixmap, players: &[PState], number: &HashMap<SteamId, usize>, watched: Option<SteamId>, a: f32) {
@@ -639,14 +687,54 @@ impl<'a> Hud<'a> {
         let label = format!("{}:{:02}", secs / 60, secs % 60);
         let blink = bomb && ((t as f64 / tr * 2.0) as i64) % 2 == 0;
         let cc = if bomb { Color::from_rgba8(235, 60, 50, if blink { 255 } else { 190 }) } else { Color::WHITE };
-        self.text(pm, &label, 960.0, y + 40.0, 38, cc, Align::Center, true);
+        if !bomb {
+            self.text(pm, &label, 960.0, y + 40.0, 38, cc, Align::Center, true);
+        }
         let total = if round.number > 24 { 24 + (round.number - 25) / 6 * 6 + 6 } else { 24 };
         let rl = format!("Round {}/{}", round.number, total);
-        self.text(pm, &rl, 960.0, y + 62.0, 17, Color::from_rgba8(225, 228, 235, 255), Align::Center, false);
+        if !bomb {
+            self.text(pm, &rl, 960.0, y + 62.0, 17, Color::from_rgba8(225, 228, 235, 255), Align::Center, false);
+        }
         if bomb {
-            // Thin bomb progress line under the clock.
+            // Planted: the clock becomes a blinking red C4 (no seconds), faster as time runs out.
+            let rate = if clock < 10.0 { 4.0 } else { 1.5 };
+            let pulse = (((t as f64 / tr) * rate * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+            Self::circle(pm, 960.0, y + 30.0, 21.0, Color::from_rgba8(200, 25, 25, (90.0 + 165.0 * pulse) as u8));
+            self.icon(pm, "C4 Explosive", 960.0, y + 19.0, 22, 0.75 + 0.25 * pulse, false, Align::Center);
             let frac = (clock / BOMB_S) as f32;
-            Self::rect(pm, 885.0, y + h - 4.0, 150.0 * frac, 4.0, Color::from_rgba8(235, 60, 50, 255));
+            let t_w = if self.has_logo(rt) { 325.0 } else { 395.0 };
+            Self::rect(pm, 1105.0, y + h, t_w, 6.0, Color::from_rgba8(40, 10, 10, 220));
+            Self::rect(pm, 1105.0, y + h, t_w * frac, 6.0, Color::from_rgba8(235, 45, 40, 255));
+            // Defuse: blue bar under the CT plate, running down over the defuse time (5 s with a
+            // kit, 10 s without), ending on the defuse tick.
+            if let Some(d) = self.m.bomb.iter().find(|b| b.round == round.number && b.kind == BombKind::Defused) {
+                let kit = d.player.and_then(|p| self.track.at(d.tick).and_then(|(a, _, _)| a.iter().find(|s| s.steamid == p).map(|s| s.kit))).unwrap_or(false);
+                let len = if kit { 5.0 } else { 10.0 };
+                let start = d.tick - (len * tr) as Tick;
+                if t >= start && t < d.tick {
+                    // Defusing: a blue ring around the C4 that runs down to the defuse.
+                    let left = ((d.tick - t) as f64 / tr / len) as f32;
+                    let (cx, cy, rad) = (960.0f32, y + 30.0, 26.0f32);
+                    let mut pb = PathBuilder::new();
+                    let steps = 64;
+                    let sweep = std::f32::consts::TAU * left;
+                    for i in 0..=steps {
+                        let ang = -std::f32::consts::FRAC_PI_2 + sweep * i as f32 / steps as f32;
+                        let (px, py) = (cx + rad * ang.cos(), cy + rad * ang.sin());
+                        if i == 0 {
+                            pb.move_to(px, py)
+                        } else {
+                            pb.line_to(px, py)
+                        }
+                    }
+                    if let Some(path) = pb.finish() {
+                        let mut paint = Paint::default();
+                        paint.set_color(col(CT, 1.0));
+                        paint.anti_alias = true;
+                        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 5.0, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, Transform::identity(), None);
+                    }
+                }
+            }
         }
         // Round-won banner, slides down from under the clock until the next round starts.
         if after_end {
@@ -663,6 +751,112 @@ impl<'a> Hud<'a> {
                 self.text(pm, &msg, 960.0, by + 27.0, 24, Color::from_rgba8(255, 255, 255, (255.0 * e) as u8), Align::Center, false);
                 return;
             }
+        }
+    }
+
+    /// Kill feed under "players alive": each kill slides in from the right, stays ~5 s, slides out.
+    fn killfeed(&mut self, pm: &mut Pixmap, t: Tick, tr: f64) {
+        const SHOW_S: f64 = 5.0;
+        let recent: Vec<clipforge_domain::Kill> = self
+            .m
+            .kills
+            .iter()
+            .filter(|k| k.tick <= t && (t - k.tick) as f64 / tr < SHOW_S + 0.4)
+            .cloned()
+            .collect();
+        let recent: Vec<_> = recent.into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+        let mut y = 112.0;
+        for k in &recent {
+            let age = (t - k.tick) as f64 / tr;
+            let ein = ease(age / 0.25);
+            let eout = if age > SHOW_S { 1.0 - ease((age - SHOW_S) / 0.4) } else { 1.0 };
+            let a = ein.min(eout);
+            if a <= 0.01 {
+                continue;
+            }
+            let side_c = |s: Option<Side>| if s == Some(Side::Ct) { CT } else { T };
+            let killer = k.killer.map(|s| self.name(s)).filter(|n| !n.is_empty()).unwrap_or_else(|| k.killer_name.clone());
+            let victim = { let n = self.name(k.victim); if n.is_empty() { k.victim_name.clone() } else { n } };
+            let px = 21u32;
+            let gap = 6.0;
+            let white = Color::from_rgba8(255, 255, 255, (255.0 * a) as u8);
+            // CS order: [blind] killer [+ (flash) assister] [in air] weapon [noscope] [smoke] [wallbang] [HS] victim.
+            enum Part {
+                Text(String, (u8, u8, u8)),
+                Icon(String, u32),
+                Plus,
+            }
+            let mut parts: Vec<Part> = vec![];
+            if k.attacker_blind {
+                parts.push(Part::Icon("blind_kill".into(), 20));
+            }
+            if k.killer.is_some() {
+                parts.push(Part::Text(killer.clone(), side_c(k.killer_side)));
+            }
+            if let Some(asid) = k.assister {
+                parts.push(Part::Plus);
+                if k.assisted_flash {
+                    parts.push(Part::Icon("flashbang_assist".into(), 20));
+                }
+                let an = self.name(asid);
+                let aside = self.m.kills.iter().find(|x| x.killer == Some(asid)).and_then(|x| x.killer_side).or(k.killer_side);
+                parts.push(Part::Text(an, side_c(aside)));
+            }
+            if k.in_air {
+                parts.push(Part::Icon("inairkill".into(), 20));
+            }
+            // Generic "knife" kills show the knife the killer actually carries (Karambit, M9 …).
+            let weapon = if matches!(k.weapon.as_str(), "knife" | "knife_t" | "knife_ct" | "weapon_knife") {
+                k.killer
+                    .and_then(|ks| self.track.at(k.tick).and_then(|(a, _, _)| a.iter().find(|s| s.steamid == ks).cloned()))
+                    .and_then(|s| s.inventory.into_iter().find(|i| kind(i) == Kind::Knife && icon_key(i) != "taser"))
+                    .unwrap_or_else(|| k.weapon.clone())
+            } else {
+                k.weapon.clone()
+            };
+            parts.push(Part::Icon(if k.killer.is_none() || k.killer == Some(k.victim) { "icon_suicide".into() } else { weapon }, 22));
+            if k.noscope {
+                parts.push(Part::Icon("noscope".into(), 20));
+            }
+            if k.thru_smoke {
+                parts.push(Part::Icon("smoke_kill".into(), 20));
+            }
+            if k.penetrated > 0 {
+                parts.push(Part::Icon("penetrate".into(), 20));
+            }
+            if k.headshot {
+                parts.push(Part::Icon("icon_headshot".into(), 20));
+            }
+            parts.push(Part::Text(victim.clone(), side_c(k.victim_side)));
+            // Measure, then draw right-aligned.
+            let mut scratch = Pixmap::new(1, 1).expect("px");
+            let mut widths = vec![];
+            for p in &parts {
+                widths.push(match p {
+                    Part::Text(t, _) => self.text_width(t, px, false),
+                    Part::Icon(n, h) => self.icon(&mut scratch, n, 0.0, -100.0, *h, 0.0, false, Align::Left).max(*h as f32 * 0.6),
+                    Part::Plus => self.text_width("+", px, false),
+                });
+            }
+            let w = 28.0 + widths.iter().sum::<f32>() + gap * (parts.len() as f32 - 1.0);
+            let x = 1880.0 - w + (1.0 - ein) * 60.0;
+            Self::rect(pm, x, y, w, 34.0, Color::from_rgba8(12, 14, 18, (215.0 * a) as u8));
+            let mut cx = x + 14.0;
+            for (p, pw) in parts.iter().zip(&widths) {
+                match p {
+                    Part::Text(t, c) => {
+                        self.text(pm, t, cx, y + 25.0, px, col(*c, a), Align::Left, false);
+                    }
+                    Part::Icon(n, h) => {
+                        self.icon(pm, n, cx, y + (34.0 - *h as f32) / 2.0, *h, a, false, Align::Left);
+                    }
+                    Part::Plus => {
+                        self.text(pm, "+", cx, y + 25.0, px, white, Align::Left, false);
+                    }
+                }
+                cx += pw + gap;
+            }
+            y += 40.0 * eout.max(0.0);
         }
     }
 
@@ -773,7 +967,7 @@ impl<'a> Hud<'a> {
     }
 
     fn watched_box(&mut self, pm: &mut Pixmap, p: &PState, st: Stat, rounds: usize, team: &str, a: f32) {
-        let y = 878.0 + (1.0 - a) * 220.0;
+        let y = 968.0 + (1.0 - a) * 140.0;
         let c = if p.team == 3 { CT } else { T };
         // Photo (HLTV) or, without one, the team logo, above the HP block.
         let pic = self.info.photos.get(&p.steamid).cloned().or_else(|| self.info.logos.get(team).cloned());
@@ -866,7 +1060,24 @@ mod preview {
         let demo = std::path::PathBuf::from(std::env::var("HUD_DEMO").unwrap());
         let out = std::path::PathBuf::from(std::env::var("HUD_OUT").unwrap());
         let parsed = clipforge_demo::DemoParser2.parse(&demo).unwrap();
-        let m = &parsed.data;
+        // Show every kill feed modifier on the round's kills.
+        let mut data = parsed.data.clone();
+        let rn = data.rounds[8].number;
+        let mut n = 0;
+        let base = data.kills.iter().filter(|k| k.round == rn).nth(3).map(|k| k.tick).unwrap_or(0);
+        let mates: Vec<u64> = data.players.iter().map(|p| p.steamid).collect();
+        for k in data.kills.iter_mut().filter(|k| k.round == rn) {
+            match n {
+                0 => { k.headshot = true; k.thru_smoke = true; k.penetrated = 1; }
+                1 => { k.noscope = true; k.in_air = true; k.headshot = true; }
+                2 => { k.attacker_blind = true; k.assister = mates.iter().copied().find(|s| Some(*s) != k.killer && *s != k.victim); k.assisted_flash = true; }
+                _ => { k.assister = mates.iter().copied().find(|s| Some(*s) != k.killer && *s != k.victim); }
+            }
+            k.tick = base - (3 - n.min(3)) * 40;
+            n += 1;
+        }
+        data.kills.sort_by_key(|k| k.tick);
+        let m = &data;
         let r = &m.rounds[8];
         let kill = m.kills.iter().find(|k| k.round == r.number).unwrap();
         let plant = m.bomb.iter().find(|b| b.round == r.number && b.kind == BombKind::Planted).map(|b| b.tick);
@@ -882,9 +1093,10 @@ mod preview {
             photos: HashMap::new(),
             lang_tr: true,
         };
-        let mut hud = Hud::new(m, &track, info, crate::mapimg::radar(cs2, &m.map), crate::mapimg::equipment_icons(cs2)).unwrap();
+        let mut hud = Hud::new(m, &track, info, crate::mapimg::radar(cs2, &m.map), crate::mapimg::equipment_icons(cs2), (std::env::var("HUD_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1920), std::env::var("HUD_H").ok().and_then(|v| v.parse().ok()).unwrap_or(1080))).unwrap();
         let watched = kill.killer;
-        let mut shots = vec![("a_live", kill.tick - 64, 5.0), ("b_kill", kill.tick + 8, 5.0), ("d_end", r.end_tick + 64, 1.0), ("a0_intro", r.freeze_end_tick, 0.25)];
+        let feed_t = m.kills.iter().filter(|k| k.round == r.number).nth(3).map(|k| k.tick + 16).unwrap_or(kill.tick);
+        let mut shots = vec![("a_live", kill.tick - 64, 5.0), ("b_kill", kill.tick + 8, 5.0), ("e_feed", feed_t, 5.0), ("d_end", r.end_tick + 64, 1.0), ("a0_intro", r.freeze_end_tick, 0.25)];
         if let Some(p) = plant {
             shots.push(("c_bomb", p + 64 * 5, 5.0));
         }
@@ -898,15 +1110,16 @@ mod preview {
         let take = out.join("take");
         std::fs::create_dir_all(&take).unwrap();
         let ff = std::path::Path::new("F:/clipforge/tools/ffmpeg/bin/ffmpeg.exe");
-        std::process::Command::new(ff).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=4"]).arg(take.join("video.mp4")).status().unwrap();
         let mut r = crate::settings::AppSettings::defaults("x").render;
-        r.width = 1920;
-        r.height = 1080;
+        r.width = std::env::var("HUD_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1920);
+        r.height = std::env::var("HUD_H").ok().and_then(|v| v.parse().ok()).unwrap_or(1080);
         r.audio = false;
+        std::process::Command::new(ff).args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=s={}x{}:r=60:d=4", r.width, r.height)]).arg(take.join("video.mp4")).status().unwrap();
         let cuts = vec![(kill.tick - 64 * 3, watched.unwrap())];
         let t0 = std::time::Instant::now();
+        let (cw, ch) = (hud.cw, hud.ch);
         let mut fr = frames(&mut hud, kill.tick - 64 * 3, 4.0, &cuts);
-        crate::media::finalize_with_hud(ff, &take, &out.join("overlay.mp4"), &r, "libx264", Some(&mut fr)).unwrap();
+        crate::media::finalize_with_hud(ff, &take, &out.join("overlay.mp4"), &r, "libx264", Some((&mut fr, cw, ch))).unwrap();
         println!("overlay {:?}", t0.elapsed());
     }
 }

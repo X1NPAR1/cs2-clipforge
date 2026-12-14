@@ -17,7 +17,8 @@ const nav = async (label) => {
 };
 const shot = (n) => page.screenshot({ path: `${out}/${n}.png` });
 const mirage = async () => {
-  await page.getByText("Team HeavyGod vs", { exact: false }).first().click();
+  // First match in the library (any "<team> vs <team>" entry).
+  await page.getByText(/ vs /).first().click();
   await wait(1500);
 };
 
@@ -40,12 +41,6 @@ await shot("stats-dark");
 await nav("Clip Library");
 await wait(800);
 await shot("clips-dark");
-await nav("Editor");
-await page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => /fame|HeavyGod/.test(b.textContent)).slice(0, 4).forEach((b) => b.click()));
-await wait(500);
-await page.getByRole("button", { name: "Frag movie preset" }).click();
-await wait(800);
-await shot("montage-dark");
 await nav("Settings");
 await shot("settings-dark");
 await settings((s) => ({ ...s, theme: "light" }));

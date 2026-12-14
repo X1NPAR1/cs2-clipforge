@@ -312,7 +312,9 @@ fn kv(txt: &str, key: &str) -> Option<f32> {
     txt.lines().find_map(|l| {
         let l = l.trim();
         let rest = l.strip_prefix(&format!("\"{key}\""))?;
-        rest.trim().trim_matches('"').parse().ok()
+        // `"pos_x"  "-3230"  // comment`: the value is the next quoted string.
+        let v = rest.split('"').nth(1)?;
+        v.trim().parse().ok()
     })
 }
 
@@ -342,6 +344,10 @@ mod radar_live {
     #[test]
     #[ignore]
     fn radar_anubis() {
+        for m in ["de_mirage", "de_inferno", "de_nuke", "de_ancient", "de_dust2", "de_train", "de_overpass", "de_vertigo"] {
+            let r = super::radar(std::path::Path::new("D:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive"), m);
+            println!("{m}: {:?}", r.map(|r| (r.size, r.pos_x, r.scale, r.lower.is_some())));
+        }
         let r = super::radar(std::path::Path::new("D:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive"), "de_anubis").expect("radar");
         image::RgbaImage::from_raw(r.size, r.size, r.rgba.clone()).unwrap().save(std::env::temp_dir().join("radar_test.png")).unwrap();
         println!("size {} pos {} {} scale {} lower {}", r.size, r.pos_x, r.pos_y, r.scale, r.lower.is_some());
@@ -385,7 +391,7 @@ pub fn equipment_icons(cs2_dir: &Path) -> std::collections::HashMap<String, Stri
                     let _term = u16le(r)?;
                     let mut preload = vec![0; preload_len as usize];
                     r.read_exact(&mut preload)?;
-                    if ext == "vsvg_c" && path == "panorama/images/icons/equipment" {
+                    if ext == "vsvg_c" && (path == "panorama/images/icons/equipment" || path == "panorama/images/hud/deathnotice") {
                         v.push((name, Entry { archive, offset, length, preload }));
                     }
                 }

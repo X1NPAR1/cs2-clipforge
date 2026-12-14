@@ -21,6 +21,10 @@
 
 ## Screenshots / Ekran görüntüleri
 
+| Broadcast HUD · Yayın HUD'u | Round won · Raunt sonu |
+|---|---|
+| ![Broadcast HUD](docs/screenshots/broadcast-hud.png) | ![Round won](docs/screenshots/broadcast-hud-round.png) |
+
 | Match library & scoreboard · Maç kütüphanesi ve skor tablosu | Detailed stats · Detaylı istatistikler |
 |---|---|
 | ![Matches](docs/screenshots/matches-dark.png) | ![Stats](docs/screenshots/stats-dark.png) |
@@ -57,6 +61,10 @@ Turn a Counter-Strike 2 demo into finished clips: your POV, the POV of every ene
 
 | | |
 |---|---|
+| 📺 **Broadcast HUD** | Optional e-sports overlay in every mode: minimap (from your CS2 install), score bar with round/bomb timer and "round won" banner, players alive, both team panels (HP, armour, money, weapons, utility, kit) and the watched player's box with photo, flag, K/A/D/ADR and ammo |
+| 🎥 **Full match (broadcast director)** | Records every round with automatic camera cuts to the player about to act; finishes with a 7 s fade and the e-sports ending scenes |
+| 🌍 **Logos, photos, flags** | From the HLTV match page (opened in an in-app window), FACEIT nicknames/countries, or the Steam profile country |
+| 🩻 **X-ray** | Spectator X-ray on or off while recording |
 | 🎯 **Multi-POV clips** | Killer POV plus each victim's POV, aligned to the same kills |
 | 🧑‍🤝‍🧑 **Any player** | Clip yourself, a teammate or a pro from any demo |
 | 🎬 **Match recap** | Every round and every player: kills, plants and defuses from the acting POV. Dead time is skipped and everything is joined into one video |
@@ -135,6 +143,10 @@ Bir Counter-Strike 2 demosunu hazır kliplere dönüştürür: senin POV'un, öl
 
 | | |
 |---|---|
+| 📺 **Yayın HUD'u** | Her modda açılıp kapatılabilen e-spor arayüzü: mini harita (CS2 kurulumundan), raunt/bomba sayaçlı skor çubuğu ve "roundu kazandı" bandı, hayatta olanlar, iki takım paneli (can, zırh, para, silahlar, bombalar, kit) ve izlenen oyuncu kutusu (fotoğraf, bayrak, K/A/D/ADR, mermi) |
+| 🎥 **Tam maç (yayın rejisi)** | Her raundu, aksiyona girecek oyuncuya otomatik kamera geçişleriyle kaydeder; 7 sn kararma ve e-spor bitiş sahneleriyle biter |
+| 🌍 **Logo, fotoğraf, bayrak** | HLTV maç sayfasından (uygulama içi pencere), FACEIT nick/ülke ya da Steam profil ülkesi |
+| 🩻 **X-ray** | Kayıt sırasında izleyici X-ray'i açık/kapalı |
 | 🎯 **Çoklu POV klipler** | Öldürenin POV'u ve aynı kill'lere hizalanmış her kurbanın POV'u |
 | 🧑‍🤝‍🧑 **Her oyuncu** | Kendini, takım arkadaşını ya da herhangi bir demodaki bir profesyoneli klipleyebilirsin |
 | 🎬 **Maç özeti** | Her raunt, her oyuncu: kill, bomba kurma ve imha anları, olayı yapan oyuncunun POV'undan. Boş anlar atlanır, hepsi tek videoda birleşir |

@@ -204,7 +204,22 @@ export function Settings() {
               <Switch label={t("Slow motion on kills")} checked={r.kill_slowmo} onChange={(v) => update((s) => ({ ...s, render: { ...s.render, kill_slowmo: v } }))} />
             </div>
           </Field>
-          <Field label={t("Crosshair share code")} hint={t("Empty = every player's own crosshair is shown in their clips")}>
+          <Field label={t("Crosshair")} hint={(r.crosshair_mode ?? "default") === "default" ? "CSGO-o3bqw-waWsq-7HsDB-9FwfM-sPcAB" : (r.crosshair_mode === "pov" ? t("The recorded player's own crosshair") : t("Your share code below"))}>
+            <div className="w-56">
+              <Select
+                label={t("Crosshair")}
+                value={r.crosshair_mode ?? "default"}
+                onChange={(v) => update((s) => ({ ...s, render: { ...s.render, crosshair_mode: v as "default" | "own" | "pov" } }))}
+                options={[
+                  { value: "default", label: t("Default (ClipForge)") },
+                  { value: "own", label: t("My crosshair") },
+                  { value: "pov", label: t("POV player's crosshair") },
+                ]}
+              />
+            </div>
+          </Field>
+          {r.crosshair_mode === "own" && (
+          <Field label={t("Crosshair share code")} hint={t("Your own crosshair in every clip")}>
             <input
               value={r.crosshair_code ?? ""}
               placeholder={t("CSGO-xxxxx-xxxxx-…")}
@@ -212,6 +227,7 @@ export function Settings() {
               className="h-9 w-56 rounded-lg border border-line bg-s2 px-3 text-[13px] outline-none focus:border-accent"
             />
           </Field>
+          )}
           <Field label={t("File name template")} hint="{date} {map} {round} {category} {pov} {player} {victim} {weapon}">
             <input
               value={r.filename_template}

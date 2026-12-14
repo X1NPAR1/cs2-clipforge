@@ -71,6 +71,9 @@ pub struct Kill {
     pub thru_smoke: bool,
     pub noscope: bool,
     pub attacker_blind: bool,
+    /// The killer was in the air.
+    #[serde(default)]
+    pub in_air: bool,
     #[serde(default, with = "sid::opt")]
     pub assister: Option<SteamId>,
     /// The assist came from a flashbang.

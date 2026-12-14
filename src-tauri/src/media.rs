@@ -73,7 +73,7 @@ pub fn finalize(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, enco
 }
 
 /// Like [`finalize`], with an optional 1920×1080 RGBA frame stream (30 fps) overlaid on top.
-pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, encoder: &str, hud: Option<&mut dyn Iterator<Item = Vec<u8>>>) -> Result<(), String> {
+pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, encoder: &str, hud: Option<(&mut dyn Iterator<Item = Vec<u8>>, u32, u32)>) -> Result<(), String> {
     let video = take.join("video.mp4");
     let audio = take.join("audio.wav");
     if !video.is_file() {
@@ -87,7 +87,7 @@ pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSetti
     let hud_input = if with_audio { 2 } else { 1 };
     if hud.is_some() {
         args.extend(
-            ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", crate::hud::W, crate::hud::H), "-r", &crate::hud::FPS.to_string(), "-i", "-"]
+            ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", hud.as_ref().map_or(crate::hud::W, |h| h.1), hud.as_ref().map_or(crate::hud::H, |h| h.2)), "-r", &crate::hud::FPS.to_string(), "-i", "-"]
                 .map(String::from),
         );
         args.extend([
@@ -113,7 +113,7 @@ pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSetti
         args.extend(["-tag:v".into(), "hvc1".into()]);
     }
     args.push(out.display().to_string());
-    let Some(frames) = hud else {
+    let Some((frames, _, _)) = hud else {
         let o = cmd(ffmpeg).args(&args).output().map_err(|e| format!("could not run FFmpeg: {e}"))?;
         if !o.status.success() {
             return Err(format!("FFmpeg failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("unknown error")));

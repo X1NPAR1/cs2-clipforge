@@ -37,12 +37,18 @@ pub struct RenderSettings {
     /// Draw ClipForge's own broadcast HUD (minimap, score bar, team panels) over the footage.
     #[serde(default)]
     pub broadcast_hud: bool,
+    /// Spectator X-ray while recording.
+    #[serde(default)]
+    pub xray: bool,
     #[serde(default = "default_killfeed")]
     pub killfeed: clipforge_cs2::Killfeed,
     /// Kill feed lists only the highlighted player's kills.
     #[serde(default = "yes")]
     pub killfeed_player_only: bool,
     pub crosshair_code: Option<String>,
+    /// "default" (ClipForge's crosshair), "own" (`crosshair_code`) or "pov" (the recorded player's own).
+    #[serde(default = "default_xhair_mode")]
+    pub crosshair_mode: String,
     pub output_dir: String,
     /// Where editor output (montages, trims) is saved; empty = "<output_dir>\Edits".
     #[serde(default)]
@@ -54,6 +60,23 @@ pub struct RenderSettings {
     #[serde(default = "half")]
     pub slowmo_speed: f64,
     pub filename_template: String,
+}
+
+pub const DEFAULT_CROSSHAIR: &str = "CSGO-o3bqw-waWsq-7HsDB-9FwfM-sPcAB";
+
+fn default_xhair_mode() -> String {
+    "default".into()
+}
+
+impl RenderSettings {
+    /// The fixed crosshair to force in recordings; `None` = each POV player's own.
+    pub fn crosshair(&self) -> Option<String> {
+        match self.crosshair_mode.as_str() {
+            "pov" => None,
+            "own" => self.crosshair_code.clone().filter(|c| !c.trim().is_empty()),
+            _ => Some(DEFAULT_CROSSHAIR.to_string()),
+        }
+    }
 }
 
 fn default_language() -> String {
@@ -137,9 +160,11 @@ impl AppSettings {
                 background: true,
                 show_hud: true,
                 broadcast_hud: false,
+                xray: false,
                 killfeed: default_killfeed(),
                 killfeed_player_only: true,
                 crosshair_code: None,
+                crosshair_mode: default_xhair_mode(),
                 output_dir: format!("{videos_dir}\\CS2 ClipForge"),
                 edits_dir: String::new(),
                 kill_slowmo: false,

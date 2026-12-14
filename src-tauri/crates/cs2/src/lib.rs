@@ -87,6 +87,8 @@ pub struct SessionConfig {
     pub height: u32,
     pub fps: u32,
     pub show_hud: bool,
+    /// Spectator X-ray (see players through walls) while recording.
+    pub xray: bool,
     pub killfeed: Killfeed,
     /// When set, the kill feed only lists this player's kills (the highlighted player).
     pub killfeed_player: Option<u64>,
@@ -148,6 +150,7 @@ fn quote(s: &str) -> String {
 /// Kill-feed lifetime and per-player filtering use HLAE's `mirv_deathmsg`.
 fn hud_commands(cfg: &SessionConfig) -> String {
     let mut c = vec![if cfg.show_hud { "cl_drawhud 1; cl_draw_only_deathnotices 0; hud_showtargetid 1" } else { "cl_drawhud 1; cl_draw_only_deathnotices 1; hud_showtargetid 0" }.to_string()];
+    c.push(format!("spec_show_xray {}", u8::from(cfg.xray)));
     c.push(format!("cl_drawhud_force_deathnotices {}", if cfg.killfeed == Killfeed::Hidden { -1 } else { 1 }));
     if cfg.killfeed != Killfeed::Hidden {
         c.push("mirv_deathmsg filter clear".into());
@@ -412,6 +415,7 @@ mod tests {
             height: 1080,
             fps: 60,
             show_hud: false,
+            xray: false,
             killfeed: Killfeed::Persistent,
             killfeed_player: Some(76561198000000001),
             audio: true,
