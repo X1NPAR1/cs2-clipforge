@@ -538,4 +538,6 @@ export const tr: Record<string, string> = {
   "Switch to the killer before the watched player dies": "İzlenen oyuncu ölmeden önce katile geçiş",
   "Shortest shot": "En kısa çekim",
   "camera shots": "kamera çekimi",
+  "Remove match": "Maçı sil",
+  "Remove the selected match from the list (the demo file and clips are kept)": "Seçili maçı listeden sil (demo dosyası ve klipler korunur)",
 };

@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
-import { CheckCircle2, Circle, FileUp, RefreshCw, Swords } from "lucide-react";
+import { CheckCircle2, Circle, FileUp, RefreshCw, Swords, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { useApp } from "../../app/store";
 import { Button, Card, CardHeader, EmptyState, ErrorBanner, IconButton, Spinner } from "../../components/ui";
@@ -54,6 +54,21 @@ export function MatchList() {
   const search = useApp((s) => s.search);
   const imp = useImport();
   const visible = matches?.filter((m) => matchesFilter(m, search)) ?? [];
+  const [confirm, setConfirm] = useState(false);
+  const [delError, setDelError] = useState<string | null>(null);
+  // Removes the match from the library; the .dem file and the clips already made are kept.
+  async function removeSelected() {
+    if (!selected) return;
+    try {
+      setDelError(null);
+      await api.removeMatch(selected);
+      setConfirm(false);
+      select(null);
+      await reload();
+    } catch (e) {
+      setDelError(errorMessage(e));
+    }
+  }
 
   return (
     <Card className="flex h-full min-h-0 flex-col">
@@ -62,6 +77,17 @@ export function MatchList() {
         subtitle={matches ? t("{n} demos imported", { n: matches.length }) : undefined}
         action={
           <div className="flex items-center gap-1">
+            {selected &&
+              (confirm ? (
+                <>
+                  <Button size="sm" variant="danger" icon={Trash2} onClick={removeSelected}>
+                    {t("Remove match")}
+                  </Button>
+                  <IconButton icon={X} label={t("Cancel")} onClick={() => setConfirm(false)} />
+                </>
+              ) : (
+                <IconButton icon={Trash2} label={t("Remove the selected match from the list (the demo file and clips are kept)")} onClick={() => setConfirm(true)} />
+              ))}
             <IconButton icon={RefreshCw} label={t("Refresh")} onClick={reload} />
             <Button size="sm" icon={FileUp} loading={imp.busy} onClick={imp.pick}>
               {t("Import")}
@@ -69,7 +95,7 @@ export function MatchList() {
           </div>
         }
       />
-      {(imp.error || error) && <div className="px-4 pb-2"><ErrorBanner message={imp.error ?? error ?? ""} onRetry={error ? reload : undefined} /></div>}
+      {(imp.error || error || delError) && <div className="px-4 pb-2"><ErrorBanner message={delError ?? imp.error ?? error ?? ""} onRetry={error ? reload : undefined} /></div>}
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3">
         {imp.busy && <Spinner label={t("Parsing demo… this takes a few seconds per map")} />}
         {!matches && !error && <Spinner label={t("Loading matches…")} />}
@@ -82,7 +108,7 @@ export function MatchList() {
           return (
             <button
               key={m.id}
-              onClick={() => select(m.id)}
+              onClick={() => (select(m.id), setConfirm(false))}
               aria-pressed={active}
               className={clsx(
                 "flex w-full items-center gap-3 rounded-xl border p-2 text-left transition-colors",
