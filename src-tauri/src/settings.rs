@@ -34,6 +34,9 @@ pub struct RenderSettings {
     #[serde(default = "yes")]
     pub background: bool,
     pub show_hud: bool,
+    /// Draw ClipForge's own broadcast HUD (minimap, score bar, team panels) over the footage.
+    #[serde(default)]
+    pub broadcast_hud: bool,
     #[serde(default = "default_killfeed")]
     pub killfeed: clipforge_cs2::Killfeed,
     /// Kill feed lists only the highlighted player's kills.
@@ -133,6 +136,7 @@ impl AppSettings {
                 audio: true,
                 background: true,
                 show_hud: true,
+                broadcast_hud: false,
                 killfeed: default_killfeed(),
                 killfeed_player_only: true,
                 crosshair_code: None,

@@ -32,6 +32,7 @@ export const api = {
   listMatches: () => invoke<MatchSummary[]>("list_matches"),
   getMatch: (id: string) => invoke<MatchDetail>("get_match", { id }),
   removeMatch: (id: string) => invoke<void>("remove_match", { id }),
+  hltvFetch: (matchId: string, url: string) => invoke<void>("hltv_fetch", { matchId, url }),
   faceitOpenRoom: (matchId: string) => invoke<void>("faceit_open_room", { matchId }),
   faceitImportDownloaded: (matchId: string) => invoke<MatchSummary>("faceit_import_downloaded", { matchId }),
 
@@ -75,6 +76,10 @@ export const api = {
   openSteamProfile: (steamid: SteamId) => invoke<void>("open_steam_profile", { steamid }),
   steamAvatars: (ids: SteamId[]) => invoke<[SteamId, string | null][]>("steam_avatars", { ids }),
 };
+
+export function onHltvDone(cb: (r: { ok: boolean; matched?: number; error?: string }) => void): Promise<UnlistenFn> {
+  return listen<{ ok: boolean; matched?: number; error?: string }>("hltv-done", (e) => cb(e.payload));
+}
 
 export function onJobUpdate(cb: (job: Job) => void): Promise<UnlistenFn> {
   return listen<Job>("job-update", (e) => cb(e.payload));

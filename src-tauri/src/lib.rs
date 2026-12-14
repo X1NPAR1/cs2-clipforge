@@ -1,4 +1,7 @@
 mod dns;
+mod hud;
+mod meta;
+mod hltv;
 mod ai;
 mod avatars;
 mod beats;
@@ -318,6 +321,80 @@ async fn faceit_profile(nickname: String) -> Cmd<integrations::FaceitProfile> {
 }
 
 /// Downloads a FACEIT demo into app data and imports it.
+/// Opens the HLTV match page in an in-app window and reads logos, photos, nicks and countries.
+#[tauri::command]
+async fn hltv_fetch(app: AppHandle, match_id: String, url: String) -> Cmd<()> {
+    if !hltv::valid_match_url(&url) {
+        return Err(AppError::user("Paste an HLTV match link (https://www.hltv.org/matches/...)."));
+    }
+    if let Some(w) = app.get_webview_window("hltv") {
+        let _ = w.close();
+    }
+    let handle = app.clone();
+    let script = hltv::SCRIPT.replace("__HOST__", hltv::RESULT_HOST);
+    tauri::WebviewWindowBuilder::new(&app, "hltv", tauri::WebviewUrl::External(url.parse().map_err(|_| AppError::user("Bad link."))?))
+        .title("HLTV")
+        .inner_size(1100.0, 800.0)
+        .initialization_script(&script)
+        .on_navigation(move |u| {
+            if u.host_str() == Some(hltv::RESULT_HOST) {
+                let raw = u.fragment().unwrap_or_default().to_string();
+                let h = handle.clone();
+                let mid = match_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(w) = h.get_webview_window("hltv") {
+                        let _ = w.close();
+                    }
+                    let h2 = h.clone();
+                    let res = tauri::async_runtime::spawn_blocking(move || -> AppResult<usize> {
+                        let json = urlencoding_decode(&raw);
+                        let r: hltv::HResult = serde_json::from_str(&json).map_err(|e| AppError::user(format!("HLTV page could not be read: {e}")))?;
+                        let st = h2.state::<AppState>();
+                        let parsed = library::parsed(&st.db, &mid)?;
+                        let players: Vec<(u64, String, Option<clipforge_domain::Side>)> = parsed.data.players.iter().map(|p| (p.steamid, p.name.clone(), p.start_side)).collect();
+                        let m = hltv::apply(&st.app_data, &mid, &players, &parsed.team_a, &parsed.team_b, &r);
+                        Ok(m.names.len())
+                    })
+                    .await;
+                    let msg = match res {
+                        Ok(Ok(n)) => serde_json::json!({ "ok": true, "matched": n }),
+                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    };
+                    let _ = h.emit("hltv-done", msg);
+                });
+                return false;
+            }
+            matches!(u.host_str(), Some(h) if h.ends_with("hltv.org") || h.ends_with("cloudflare.com") || h.ends_with("challenges.cloudflare.com"))
+        })
+        .build()
+        .map_err(|e| AppError::user(format!("Could not open the HLTV window: {e}")))?;
+    Ok(())
+}
+
+fn urlencoding_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tauri::command]
+fn match_meta(app: AppHandle, match_id: String) -> Cmd<meta::MatchMeta> {
+    Ok(meta::load(&app.state::<AppState>().app_data, &match_id))
+}
+
 #[tauri::command]
 fn faceit_open_room(match_id: String) -> Cmd<()> {
     integrations::open_room(&match_id)
@@ -666,6 +743,8 @@ pub fn run() {
             faceit_profile,
             faceit_download,
             faceit_open_room,
+            hltv_fetch,
+            match_meta,
             faceit_import_downloaded,
             local_demos,
             save_scoreboard,

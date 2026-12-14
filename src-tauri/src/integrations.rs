@@ -318,3 +318,13 @@ mod tests {
         assert!(safe_id("1-abc_def") && !safe_id("../x") && !safe_id(""));
     }
 }
+
+/// FACEIT nickname and country for a Steam account (Data API); `None` without a key or match.
+pub fn player_by_steam(steamid: u64) -> Option<(String, Option<String>)> {
+    let key = key().ok()?;
+    let c = http(15).ok()?;
+    let p = get_json(&c, &key, &format!("{API}/players?game=cs2&game_player_id={steamid}")).ok()?;
+    let nick = p["nickname"].as_str().filter(|n| !n.is_empty() && n.len() < 40)?.to_string();
+    let cc = p["country"].as_str().filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic())).map(|c| c.to_lowercase());
+    Some((nick, cc))
+}

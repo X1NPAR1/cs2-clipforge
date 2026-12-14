@@ -12,6 +12,26 @@ import { t } from "../lib/i18n";
 import { DEFAULT_DRAFT, MontageEditor } from "../features/montage/MontageEditor";
 
 const PROJECTS_KEY = "clipforge.montage.projects";
+
+/** A full-match recording gets its own montage project: the match, a 7 s fade, then the e-sports ending. */
+export function addFullMatchProject(clip: Clip) {
+  const key = `clipforge.montage.full.${clip.id}`;
+  try {
+    const draft = {
+      title: "",
+      items: [{ clip_id: clip.id, in_s: 0, out_s: clip.duration_s, speed: 1, transition: "fade", transition_s: 0 }],
+      scoreboard_on: true,
+      fade_out_s: 7,
+    };
+    localStorage.setItem(key, JSON.stringify(draft));
+    const p = loadProjects();
+    if (!p.list.some((x) => x.key === key)) p.list.push({ key, name: `${clip.map.replace("de_", "")} – full match` });
+    p.active = key;
+    saveProjects(p);
+  } catch {
+    /* storage unavailable */
+  }
+}
 interface Project {
   key: string;
   name: string;

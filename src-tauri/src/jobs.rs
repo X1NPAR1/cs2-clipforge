@@ -331,7 +331,7 @@ fn execute(
         width: req.render.capture_size().0,
         height: req.render.capture_size().1,
         fps: req.render.fps,
-        show_hud: req.render.show_hud,
+        show_hud: req.render.show_hud && !req.render.broadcast_hud,
         killfeed: req.render.killfeed,
         killfeed_player: (req.render.killfeed_player_only && !matches!(req.plan.mode, clipforge_domain::ClipMode::MatchRecap | clipforge_domain::ClipMode::FullMatch)).then_some(req.player),
         audio: req.render.audio,
@@ -340,6 +340,40 @@ fn execute(
         crosshair_code: req.render.crosshair_code.clone(),
         segments: segments.clone(),
     };
+
+    // Broadcast HUD: per-tick track over everything this job records, read once.
+    let hud_track = if req.render.broadcast_hud {
+        set(job, JobState::Planning, "Reading player data for the broadcast HUD");
+        let from = order.iter().map(|c| c.start_tick).min().unwrap_or(0);
+        let to = order.iter().map(|c| c.end_tick).max().unwrap_or(0);
+        clipforge_demo::ticks::parse_ticks(&demo, from, to, 8).ok()
+    } else {
+        None
+    };
+    if hud_track.is_some() && summary.source != "hltv" {
+        let ps: Vec<(u64, String)> = parsed.data.players.iter().filter(|p| p.start_side.is_some()).map(|p| (p.steamid, p.name.clone())).collect();
+        crate::meta::fill_auto(&state.app_data, &job.match_id, &summary.source, &ps);
+    }
+    let mut hud = hud_track.as_ref().and_then(|track| {
+        let cs2 = crate::env::cs2_dir();
+        let info = crate::hud::HudInfo {
+            team_ct_start: parsed.team_a.clone(),
+            team_t_start: parsed.team_b.clone(),
+            names: crate::meta::names(&state.app_data, &job.match_id),
+            countries: crate::meta::countries(&state.app_data, &job.match_id),
+            logos: crate::meta::logos(&state.app_data, &job.match_id),
+            flags: crate::meta::flags(),
+            photos: crate::meta::photos(&state.app_data, &job.match_id),
+            lang_tr: crate::settings::AppSettings::load(&state.db, "").map(|s| s.language == "tr").unwrap_or(false),
+        };
+        crate::hud::Hud::new(
+            &parsed.data,
+            track,
+            info,
+            cs2.as_ref().and_then(|d| crate::mapimg::radar(d, &parsed.data.map)),
+            cs2.as_ref().map(|d| crate::mapimg::equipment_icons(d)).unwrap_or_default(),
+        )
+    });
 
     set(job, JobState::PreparingPov, "Starting an offline CS2 session");
     let total = segments.len();
@@ -411,7 +445,9 @@ fn execute(
             n += 1;
         }
         let planned = (c.end_tick - c.start_tick) as f64 / parsed.data.tick_rate;
-        let result = media::finalize(&tools.ffmpeg, &take, &out, &req.render, &encoder).and_then(|_| {
+        let hud_cuts: Vec<(i32, u64)> = if c.switches.is_empty() { vec![(c.start_tick, c.pov_steamid)] } else { c.switches.iter().map(|k| (k.tick, k.target)).collect() };
+        let mut hud_frames = hud.as_mut().map(|h| crate::hud::frames(h, c.start_tick, planned + 1.0, &hud_cuts));
+        let result = media::finalize_with_hud(&tools.ffmpeg, &take, &out, &req.render, &encoder, hud_frames.as_mut().map(|f| f as &mut dyn Iterator<Item = Vec<u8>>)).and_then(|_| {
             job.state = JobState::Validating;
             emit(app, state, job);
             let p = media::probe(&tools.ffmpeg, &out)?;

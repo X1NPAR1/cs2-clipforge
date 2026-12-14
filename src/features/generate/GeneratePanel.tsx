@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useApp } from "../../app/store";
 import { Button, Card, CardHeader, ErrorBanner, NumberField, Select, Spinner, Switch, Tag } from "../../components/ui";
 import { formatDuration, mapName, tagLabel } from "../../lib/format";
-import { api, errorMessage } from "../../lib/ipc";
+import { api, errorMessage, onHltvDone } from "../../lib/ipc";
 import type { ClipMode, ClipPlan, MatchDetail, PlanSettings, PovSelection, RenderSettings, SteamId } from "../../lib/types";
 import { MapTile } from "../matches/MapTile";
 import { PlayerPicker } from "./PlayerPicker";
@@ -53,6 +53,35 @@ function Row({ icon: Icon, title, hint, children }: { icon: LucideIcon; title: s
 
 function Label({ children }: { children: ReactNode }) {
   return <p className="mb-1.5 text-[12px] text-muted">{children}</p>;
+}
+
+function HltvRow({ matchId }: { matchId: string }) {
+  const [url, setUrl] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    const un = onHltvDone((r) => setMsg(r.ok ? `${t("HLTV data saved")} (${r.matched ?? 0} ${t("players matched")})` : r.error ?? "HLTV"));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md bg-s1 p-2">
+      <div className="text-xs text-muted">{t("HLTV match link (logos, photos, flags)")}</div>
+      <div className="flex gap-2">
+        <input className="min-w-0 flex-1 rounded-md bg-s2 px-2 py-1 text-sm" placeholder="https://www.hltv.org/matches/..." value={url} onChange={(e) => setUrl(e.target.value)} />
+        <Button
+          size="sm"
+          onClick={() => {
+            setMsg(t("Opening HLTV…"));
+            api.hltvFetch(matchId, url.trim()).catch((e) => setMsg(errorMessage(e)));
+          }}
+        >
+          {t("Get from HLTV")}
+        </Button>
+      </div>
+      {msg && <div className="text-xs text-muted">{msg}</div>}
+    </div>
+  );
 }
 
 export function GeneratePanel({ match }: { match: MatchDetail | null }) {
@@ -265,6 +294,10 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
                 <Row icon={r.show_hud ? Eye : EyeOff} title={t("Show HUD")} hint={r.show_hud ? t("HUD visible in clips") : t("Clean clips — HUD hidden while recording")}>
                   <Switch label={t("Show HUD in clips")} checked={r.show_hud} onChange={(show_hud) => setRender({ show_hud })} />
                 </Row>
+                <Row icon={Layers} title={t("Broadcast HUD")} hint={t("E-sports style overlay: minimap, score bar, team panels, watched player")}>
+                  <Switch label={t("Broadcast HUD")} checked={!!r.broadcast_hud} onChange={(broadcast_hud) => setRender({ broadcast_hud })} />
+                </Row>
+                {r.broadcast_hud && match && <HltvRow matchId={match.id} />}
                 <Row icon={Skull} title={t("Kill feed")} hint={r.killfeed === "persistent" ? t("Kills stay on screen for the whole clip") : r.killfeed === "normal" ? t("Kills fade like in-game") : t("No kill feed")}>
                   <div className="w-36 shrink-0">
                   <Select

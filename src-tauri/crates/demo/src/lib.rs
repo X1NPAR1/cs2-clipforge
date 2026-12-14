@@ -1,6 +1,7 @@
 //! CS2 demo adapter. Everything parser-specific stays in this crate; it returns the
 //! normalized `clipforge_domain::MatchData` plus capture metadata (player slots).
 
+pub mod ticks;
 use ahash::AHashMap;
 use clipforge_domain::{Blind, BombEvent, BombKind, Damage, Kill, MatchData, Player, Round, Side, SteamId, Tick};
 use parser::first_pass::parser_settings::{create_mmap, rm_user_friendly_names, ParserInputs};

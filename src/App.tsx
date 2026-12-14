@@ -8,6 +8,7 @@ import { Button, ErrorBanner, Progress, Spinner } from "./components/ui";
 import { useImport } from "./features/matches/MatchList";
 import { checkForUpdates, type UpdateStatus } from "./features/updater/updater";
 import { onClipCreated, onJobUpdate } from "./lib/ipc";
+import { addFullMatchProject } from "./pages/Editor";
 import { Clips } from "./pages/Clips";
 import { Editor } from "./pages/Editor";
 import { Home } from "./pages/Home";
@@ -61,7 +62,10 @@ export default function App() {
     loadMatches();
     loadJobs();
     loadClips();
-    const subs = [onJobUpdate(upsertJob), onClipCreated(addClip)];
+    const subs = [onJobUpdate(upsertJob), onClipCreated((c) => {
+        addClip(c);
+        if (c.category === "full_match") addFullMatchProject(c);
+      })];
     const drop = getCurrentWebview().onDragDropEvent((e) => {
       if (e.payload.type === "over" || e.payload.type === "enter") setDragging(true);
       else setDragging(false);

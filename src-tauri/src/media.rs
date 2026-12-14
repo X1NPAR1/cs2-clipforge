@@ -69,6 +69,11 @@ fn quality_args(enc: &str, crf: u32) -> Vec<String> {
 
 /// Muxes HLAE's take (video.mp4 + optional audio.wav) into the final file with the chosen codec.
 pub fn finalize(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, encoder: &str) -> Result<(), String> {
+    finalize_with_hud(ffmpeg, take, out, r, encoder, None)
+}
+
+/// Like [`finalize`], with an optional 1920×1080 RGBA frame stream (30 fps) overlaid on top.
+pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, encoder: &str, hud: Option<&mut dyn Iterator<Item = Vec<u8>>>) -> Result<(), String> {
     let video = take.join("video.mp4");
     let audio = take.join("audio.wav");
     if !video.is_file() {
@@ -79,12 +84,28 @@ pub fn finalize(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, enco
     if with_audio {
         args.extend(["-i".into(), audio.display().to_string()]);
     }
-    args.extend(["-map".into(), "0:v:0".into()]);
+    let hud_input = if with_audio { 2 } else { 1 };
+    if hud.is_some() {
+        args.extend(
+            ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", crate::hud::W, crate::hud::H), "-r", &crate::hud::FPS.to_string(), "-i", "-"]
+                .map(String::from),
+        );
+        args.extend([
+            "-filter_complex".into(),
+            format!("[0:v]scale={w}:{h}:flags=lanczos,setsar=1[b];[{hud_input}:v]scale={w}:{h},format=rgba[o];[b][o]overlay=0:0:eof_action=pass:format=auto[v]", w = r.width, h = r.height),
+            "-map".into(),
+            "[v]".into(),
+        ]);
+    } else {
+        args.extend(["-map".into(), "0:v:0".into()]);
+    }
     if with_audio {
         args.extend(["-map".into(), "1:a:0".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-shortest".into()]);
     }
     // Exact output size (captures below 720p are downscaled here).
-    args.extend(["-vf".into(), format!("scale={}:{}:flags=lanczos,setsar=1", r.width, r.height)]);
+    if hud.is_none() {
+        args.extend(["-vf".into(), format!("scale={}:{}:flags=lanczos,setsar=1", r.width, r.height)]);
+    }
     args.extend(["-c:v".into(), encoder.into()]);
     args.extend(quality_args(encoder, r.crf));
     args.extend(["-pix_fmt".into(), "yuv420p".into(), "-r".into(), r.fps.to_string(), "-movflags".into(), "+faststart".into()]);
@@ -92,9 +113,40 @@ pub fn finalize(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, enco
         args.extend(["-tag:v".into(), "hvc1".into()]);
     }
     args.push(out.display().to_string());
-    let o = cmd(ffmpeg).args(&args).output().map_err(|e| format!("could not run FFmpeg: {e}"))?;
-    if !o.status.success() {
-        return Err(format!("FFmpeg failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("unknown error")));
+    let Some(frames) = hud else {
+        let o = cmd(ffmpeg).args(&args).output().map_err(|e| format!("could not run FFmpeg: {e}"))?;
+        if !o.status.success() {
+            return Err(format!("FFmpeg failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("unknown error")));
+        }
+        return Ok(());
+    };
+    use std::io::Write;
+    let mut child = cmd(ffmpeg)
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run FFmpeg: {e}"))?;
+    let mut stderr = child.stderr.take();
+    let log = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(e) = stderr.as_mut() {
+            let _ = std::io::Read::read_to_string(e, &mut s);
+        }
+        s
+    });
+    if let Some(mut stdin) = child.stdin.take() {
+        for f in frames {
+            if stdin.write_all(&f).is_err() {
+                break;
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| format!("FFmpeg failed: {e}"))?;
+    let err = log.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!("FFmpeg failed: {}", err.lines().last().unwrap_or("unknown error")));
     }
     Ok(())
 }
