@@ -30,7 +30,7 @@ impl Side {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Player {
     #[serde(with = "sid")]
     pub steamid: SteamId,
@@ -42,7 +42,7 @@ pub struct Player {
     pub headshot_kills: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Round {
     pub number: u32,
     pub start_tick: Tick,
@@ -52,7 +52,7 @@ pub struct Round {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Kill {
     pub tick: Tick,
     pub round: u32,
@@ -84,7 +84,7 @@ impl Kill {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MatchData {
     pub map: String,
     pub tick_rate: f64,

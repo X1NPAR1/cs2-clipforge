@@ -1,6 +1,7 @@
 //! Pure domain logic. This crate performs no I/O so every rule is unit-testable.
 
 pub mod detection;
+pub mod director;
 pub mod model;
 pub mod naming;
 pub mod planning;

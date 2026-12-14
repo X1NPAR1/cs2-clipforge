@@ -20,6 +20,9 @@ pub enum ClipMode {
     /// F: whole-match recap — every kill, plant and defuse of every player, dead time cut out.
     /// The chosen player is ignored; each segment uses the acting player's POV.
     MatchRecap,
+    /// G: the whole match like a broadcast — every round from freeze end to round end, with
+    /// the camera cutting between players (see `director`).
+    FullMatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +75,9 @@ pub struct PlanSettings {
     pub round_end_tail_s: f64,
     pub max_clips: Option<usize>,
     pub custom: CustomRules,
+    /// Full-match camera timing.
+    #[serde(default)]
+    pub director: crate::director::DirectorCfg,
     /// Sequence ids the user unticked in the plan; they stay listed but produce no clips.
     #[serde(default)]
     pub excluded: Vec<String>,
@@ -93,6 +99,7 @@ impl Default for PlanSettings {
             round_end_tail_s: 2.0,
             max_clips: None,
             custom: CustomRules::default(),
+            director: crate::director::DirectorCfg::default(),
             excluded: vec![],
         }
     }
@@ -149,6 +156,9 @@ pub struct PlannedClip {
     pub tags: Vec<String>,
     /// For enemy POV: the death tick, so capture can stop safely if the camera switches.
     pub death_tick: Option<Tick>,
+    /// Full match: camera cuts inside this clip (the first one is the opening shot).
+    #[serde(default)]
+    pub switches: Vec<crate::director::Cut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -253,6 +263,7 @@ pub fn plan_recap(m: &MatchData, s: &PlanSettings) -> ClipPlan {
                 kill_ticks: g.iter().map(|b| b.tick).collect(),
                 tags,
                 death_tick: None,
+                switches: vec![],
             });
         }
     }
@@ -263,9 +274,47 @@ pub fn plan_recap(m: &MatchData, s: &PlanSettings) -> ClipPlan {
     ClipPlan { player: 0, player_name: "Match recap".into(), sequences: vec![], clips, total_duration_s }
 }
 
+/// Full match: one clip per round (freeze end → round end + tail) with director cuts.
+pub fn plan_full_match(m: &MatchData, s: &PlanSettings) -> ClipPlan {
+    let cfg = s.director;
+    let mut clips = vec![];
+    for r in &m.rounds {
+        let start = r.freeze_end_tick.max(0);
+        let end = (r.end_tick + m.seconds_to_ticks(s.round_end_tail_s)).min(m.total_ticks);
+        if end - start < m.seconds_to_ticks(2.0) {
+            continue;
+        }
+        let cuts = crate::director::direct_round(m, r, start, end, &cfg);
+        let Some(first) = cuts.first().cloned() else { continue };
+        let kills = m.kills.iter().filter(|k| k.round == r.number).count();
+        clips.push(PlannedClip {
+            id: format!("full-r{}", r.number),
+            sequence_id: format!("full-r{}", r.number),
+            pov: PovKind::User,
+            pov_steamid: first.target,
+            pov_name: first.name.clone(),
+            round: r.number,
+            start_tick: start,
+            end_tick: end,
+            duration_s: m.ticks_to_seconds(end - start),
+            category: format!("R{}", r.number),
+            weapon: String::new(),
+            kill_ticks: vec![],
+            tags: vec!["full_match".into(), format!("{kills} kills")],
+            death_tick: None,
+            switches: cuts,
+        });
+    }
+    if let Some(n) = s.max_clips {
+        clips.truncate(n);
+    }
+    let total_duration_s = clips.iter().map(|c| c.duration_s).sum();
+    ClipPlan { player: 0, player_name: "Full match".into(), sequences: vec![], clips, total_duration_s }
+}
+
 fn qualifies(seq: &Sequence, s: &PlanSettings) -> bool {
     match s.mode {
-        ClipMode::MatchRecap => false,
+        ClipMode::MatchRecap | ClipMode::FullMatch => false,
         ClipMode::AllKills | ClipMode::EveryEligible => true,
         ClipMode::MultiKills => seq.kills.len() >= 2,
         ClipMode::BestMoments => {
@@ -301,6 +350,9 @@ fn single(seq: &Sequence, k: &Kill) -> Sequence {
 pub fn plan_clips(m: &MatchData, player: SteamId, s: &PlanSettings) -> ClipPlan {
     if s.mode == ClipMode::MatchRecap {
         return plan_recap(m, s);
+    }
+    if s.mode == ClipMode::FullMatch {
+        return plan_full_match(m, s);
     }
     let all = detect_sequences(m, player, s.grouping_interval_s);
     let qualifying: Vec<Sequence> = all.into_iter().filter(|q| qualifies(q, s)).collect();
@@ -356,6 +408,7 @@ pub fn plan_clips(m: &MatchData, player: SteamId, s: &PlanSettings) -> ClipPlan 
                 kill_ticks: u.kills.iter().map(|k| k.tick).collect(),
                 tags: tags.clone(),
                 death_tick: None,
+                switches: vec![],
             });
         }
 
@@ -386,6 +439,7 @@ pub fn plan_clips(m: &MatchData, player: SteamId, s: &PlanSettings) -> ClipPlan 
                 kill_ticks: vec![k.tick],
                 tags: tags.clone(),
                 death_tick: Some(k.tick),
+                switches: vec![],
             });
         }
     }

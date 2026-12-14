@@ -312,6 +312,7 @@ fn execute(
     let raw_dir = state.temp_dir.join(&job.id);
     let _ = std::fs::remove_dir_all(&raw_dir);
     let name_of = |sid: u64, fallback: &str| parsed.data.player(sid).map(|p| p.name.clone()).unwrap_or_else(|| fallback.to_string());
+    let xhair_of = |sid: u64| parsed.slots.iter().find(|s| s.steamid == sid).and_then(|s| s.crosshair.clone());
     let segments: Vec<clipforge_cs2::Segment> = order
         .iter()
         .enumerate()
@@ -320,7 +321,8 @@ fn execute(
             spec_target: name_of(c.pov_steamid, &c.pov_name),
             start_tick: c.start_tick,
             end_tick: c.end_tick,
-            crosshair: parsed.slots.iter().find(|s| s.steamid == c.pov_steamid).and_then(|s| s.crosshair.clone()),
+            crosshair: xhair_of(c.pov_steamid),
+            switches: c.switches.iter().skip(1).map(|k| (k.tick, name_of(k.target, &k.name), xhair_of(k.target))).collect(),
         })
         .collect();
     let session = clipforge_cs2::SessionConfig {
@@ -331,7 +333,7 @@ fn execute(
         fps: req.render.fps,
         show_hud: req.render.show_hud,
         killfeed: req.render.killfeed,
-        killfeed_player: (req.render.killfeed_player_only && req.plan.mode != clipforge_domain::ClipMode::MatchRecap).then_some(req.player),
+        killfeed_player: (req.render.killfeed_player_only && !matches!(req.plan.mode, clipforge_domain::ClipMode::MatchRecap | clipforge_domain::ClipMode::FullMatch)).then_some(req.player),
         audio: req.render.audio,
         background: req.render.background,
         tick_rate: parsed.data.tick_rate,
@@ -374,7 +376,10 @@ fn execute(
     let encoder = media::pick_encoder(&tools.ffmpeg, &req.render);
     tracing::info!(%encoder, "encoder selected");
     let mut failures = vec![];
-    let recap = req.plan.mode == clipforge_domain::ClipMode::MatchRecap;
+    let full = req.plan.mode == clipforge_domain::ClipMode::FullMatch;
+    let recap = full || req.plan.mode == clipforge_domain::ClipMode::MatchRecap;
+    // Recap and full match share the part/join flow; only the folder and output name differ.
+    let joined_dir = if full { "FullMatch" } else { "Recap" };
     let mut recap_parts: Vec<(i32, PathBuf)> = vec![];
     for (i, c) in order.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
@@ -397,7 +402,7 @@ fn execute(
         vals.insert("weapon", c.weapon.clone());
         // Recap parts sort by name (round, then time) so a resumed job still joins in order.
         let stem = if recap { naming::sanitize(&format!("R{:02}_{:07}_{}", c.round, c.start_tick, c.pov_name)) } else { naming::render_template(&req.render.filename_template, &vals) };
-        let folder = match_dir.join(if recap { "Recap/Parts" } else if c.pov == PovKind::User { "User-POV" } else { "Enemy-POV" });
+        let folder = match_dir.join(if recap { format!("{joined_dir}/Parts") } else if c.pov == PovKind::User { "User-POV".into() } else { "Enemy-POV".into() });
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let mut out = folder.join(format!("{stem}.mp4"));
         let mut n = 2;
@@ -508,15 +513,16 @@ fn execute(
     if recap && !recap_parts.is_empty() {
         set(job, JobState::Encoding, "Joining the match recap");
         // Parts from an earlier (checkpointed) run are on disk too; include every part in order.
-        let parts_dir = match_dir.join("Recap/Parts");
+        let parts_dir = match_dir.join(joined_dir).join("Parts");
         let mut parts: Vec<PathBuf> = std::fs::read_dir(&parts_dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "mp4")).collect()).unwrap_or_default();
         parts.sort();
         let _ = recap_parts;
         let ordered = parts;
-        let out = match_dir.join("Recap").join(format!("{date}_{}_match-recap.mp4", summary.map.replace("de_", "")));
+        let kind = if full { "full-match" } else { "match-recap" };
+        let out = match_dir.join(joined_dir).join(format!("{date}_{}_{kind}.mp4", summary.map.replace("de_", "")));
         media::concat(&tools.ffmpeg, &ordered, &out)?;
         let p = media::probe(&tools.ffmpeg, &out)?;
-        let thumb = match_dir.join("Thumbnails").join("match-recap.jpg");
+        let thumb = match_dir.join("Thumbnails").join(format!("{kind}.jpg"));
         let clip = Clip {
             id: uuid::Uuid::new_v4().to_string(),
             match_id: job.match_id.clone(),
@@ -524,12 +530,12 @@ fn execute(
             path: out.display().to_string(),
             thumbnail: media::thumbnail(&tools.ffmpeg, &out, 2.0, &thumb).then(|| thumb.display().to_string()),
             pov: PovKind::User,
-            pov_name: "Match recap".into(),
+            pov_name: if full { "Full match".into() } else { "Match recap".into() },
             map: summary.map.clone(),
             round: 0,
-            category: "recap".into(),
+            category: if full { "full_match".into() } else { "recap".into() },
             weapon: String::new(),
-            tags: vec!["recap".into()],
+            tags: vec![if full { "full_match".into() } else { "recap".into() }],
             kill_times: vec![],
             death_times: vec![],
             duration_s: p.duration_s,
@@ -548,5 +554,59 @@ fn execute(
         Ok(())
     } else {
         Err(format!("{} of {total} clips failed validation: {}", failures.len(), failures[0]))
+    }
+}
+
+#[cfg(test)]
+mod full_match_live {
+    use clipforge_demo::{DemoParser, DemoParser2};
+    use clipforge_domain::{plan_clips, ClipMode, PlanSettings};
+
+    /// `FULL_DEMO=<.dem> FULL_OUT=<dir> cargo test --lib full_match_round -- --ignored --nocapture`
+    /// Records one round with director cuts through HLAE (offline, -insecure).
+    #[test]
+    #[ignore]
+    fn full_match_round() {
+        let demo = std::path::PathBuf::from(std::env::var("FULL_DEMO").unwrap());
+        let out = std::path::PathBuf::from(std::env::var("FULL_OUT").unwrap());
+        let parsed = DemoParser2.parse(&demo).unwrap();
+        let plan = plan_clips(&parsed.data, 0, &PlanSettings { mode: ClipMode::FullMatch, ..Default::default() });
+        // A round with several kills.
+        let c = plan.clips.iter().find(|c| c.switches.len() >= 4).unwrap();
+        let name = |sid: u64| parsed.data.player(sid).map(|p| p.name.clone()).unwrap_or_default();
+        let xh = |sid: u64| parsed.slots.iter().find(|s| s.steamid == sid).and_then(|s| s.crosshair.clone());
+        for k in &c.switches {
+            println!("cut at +{:.2}s -> {}", (k.tick - c.start_tick) as f64 / 64.0, k.name);
+        }
+        let seg = clipforge_cs2::Segment {
+            name: "r".into(),
+            spec_target: name(c.pov_steamid),
+            start_tick: c.start_tick,
+            end_tick: c.end_tick,
+            crosshair: xh(c.pov_steamid),
+            switches: c.switches.iter().skip(1).map(|k| (k.tick, name(k.target), xh(k.target))).collect(),
+        };
+        let tools = clipforge_cs2::Tools {
+            hlae: "F:/clipforge/tools/hlae/HLAE.exe".into(),
+            ffmpeg: "F:/clipforge/tools/ffmpeg/bin/ffmpeg.exe".into(),
+            cs2_exe: "D:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive/game/bin/win64/cs2.exe".into(),
+            steam_dir: Some("F:/steam".into()),
+        };
+        let cfg = clipforge_cs2::SessionConfig {
+            demo,
+            out_dir: out,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            show_hud: true,
+            killfeed: clipforge_cs2::Killfeed::Persistent,
+            killfeed_player: None,
+            audio: false,
+            background: false,
+            tick_rate: 64.0,
+            crosshair_code: None,
+            segments: vec![seg],
+        };
+        clipforge_cs2::record(&tools, &cfg, "fulltest", &|| false).unwrap();
     }
 }

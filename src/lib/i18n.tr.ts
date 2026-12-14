@@ -532,4 +532,10 @@ export const tr: Record<string, string> = {
   "Delete all clips": "Tüm klipleri sil",
   "Move all {n} clips to Recycle Bin": "{n} klibin tümünü geri dönüşüm kutusuna taşı",
   "Ctrl + click to select, Shift + click for a range": "Seçmek için Ctrl + tık, aralık için Shift + tık",
+  "Full match (broadcast director)": "Tam maç kaydı (yayın rejisi)",
+  "Every round from the end of freeze time to the round end, like watching an e-sports broadcast. The camera moves to a player before they get a kill, and to the killer just before the watched player dies. All rounds are joined into one video.": "Her raunt, dondurma süresinin bitiminden raunt sonuna kadar, e-spor yayını izler gibi kaydedilir. Kamera, kill alacak oyuncuya önceden geçer; izlenen oyuncu ölmeden hemen önce onu öldürene geçer. Tüm rauntlar tek videoda birleştirilir.",
+  "Switch to the killer before a kill": "Kill'den önce katile geçiş",
+  "Switch to the killer before the watched player dies": "İzlenen oyuncu ölmeden önce katile geçiş",
+  "Shortest shot": "En kısa çekim",
+  "camera shots": "kamera çekimi",
 };

@@ -17,6 +17,7 @@ const MODES: { value: ClipMode; label: string }[] = [
   { value: "every_eligible", label: "Every eligible kill (mixed)" },
   { value: "custom", label: "Custom rules" },
   { value: "match_recap", label: "Match recap (all players, key moments)" },
+  { value: "full_match", label: "Full match (broadcast director)" },
 ];
 
 const RESOLUTIONS: [string, string][] = [
@@ -107,7 +108,10 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
   const setPlanS = (patch: Partial<PlanSettings>) => updateSettings((s) => ({ ...s, plan: { ...s.plan, ...patch } }));
   const setRender = (patch: Partial<RenderSettings>) => updateSettings((s) => ({ ...s, render: { ...s.render, ...patch } }));
   const enemyOn = p.enemy_pov.type !== "none";
-  const recap = p.mode === "match_recap";
+  const full = p.mode === "full_match";
+  const recap = full || p.mode === "match_recap";
+  const dir = p.director ?? { lead_kill_s: 2, lead_death_s: 0.7, min_shot_s: 1.2 };
+  const setDir = (patch: Partial<typeof dir>) => setPlanS({ director: { ...dir, ...patch } });
   const userClips = plan?.clips.filter((c) => c.pov === "user").length ?? 0;
   const enemyClips = plan?.clips.filter((c) => c.pov === "enemy").length ?? 0;
 
@@ -154,7 +158,29 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
         ) : (
           <div className="grid grid-cols-1 gap-5 @5xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] [&>*]:min-w-0">
             <div className="space-y-5">
-              {recap ? (
+              {full ? (
+                <section className="space-y-3 rounded-xl border border-accent/40 bg-accent-soft p-3">
+                  <p className="text-[13px] font-semibold">{t("Full match (broadcast director)")}</p>
+                  <p className="text-[12px] text-muted">
+                    {t("Every round from the end of freeze time to the round end, like watching an e-sports broadcast. The camera moves to a player before they get a kill, and to the killer just before the watched player dies. All rounds are joined into one video.")}
+                  </p>
+                  {(
+                    [
+                      ["lead_kill_s", t("Switch to the killer before a kill"), 0.5, 4],
+                      ["lead_death_s", t("Switch to the killer before the watched player dies"), 0.2, 2],
+                      ["min_shot_s", t("Shortest shot"), 0.5, 4],
+                    ] as const
+                  ).map(([k, label, min, max]) => (
+                    <label key={k} className="block text-[12px]">
+                      <span className="flex justify-between">
+                        <span>{label}</span>
+                        <span className="tabular text-muted">{dir[k].toFixed(1)} s</span>
+                      </span>
+                      <input type="range" min={min} max={max} step={0.1} value={dir[k]} onChange={(e) => setDir({ [k]: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
+                    </label>
+                  ))}
+                </section>
+              ) : recap ? (
                 <section className="rounded-xl border border-accent/40 bg-accent-soft p-3">
                   <p className="text-[13px] font-semibold">{t("Match recap")}</p>
                   <p className="mt-1 text-[12px] text-muted">
@@ -322,8 +348,8 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
                         {plan.clips.map((c) => (
                           <div key={c.id} className="flex items-center gap-2 rounded-lg border border-line bg-s2 px-3 py-1.5 text-[12px]">
                             <span className="tabular w-9 text-muted">R{c.round}</span>
-                            <span className="w-12 font-semibold">{c.category === "plant" ? t("Plant") : c.category === "defuse" ? t("Defuse") : c.category}</span>
-                            <span className="min-w-0 flex-1 truncate">{c.pov_name}</span>
+                            <span className="w-12 font-semibold">{c.category === "plant" ? t("Plant") : c.category === "defuse" ? t("Defuse") : full ? "" : c.category}</span>
+                            <span className="min-w-0 flex-1 truncate">{full ? `${c.switches?.length ?? 1} ${t("camera shots")} · ${[...new Set((c.switches ?? []).map((x) => x.name))].slice(0, 4).join(", ")}` : c.pov_name}</span>
                             {c.tags.slice(0, 3).map((tg) => <Tag key={tg}>{tagLabel(tg)}</Tag>)}
                             <span className="tabular text-muted">{c.duration_s.toFixed(1)}s</span>
                           </div>

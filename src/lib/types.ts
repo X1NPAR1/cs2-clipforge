@@ -76,6 +76,8 @@ export interface PlannedClip {
   category: string;
   weapon: string;
   tags: string[];
+  /** Full match: camera cuts in this round (first = opening shot). */
+  switches?: { tick: number; target: SteamId; name: string }[];
 }
 
 export interface ClipPlan {
@@ -86,7 +88,7 @@ export interface ClipPlan {
   total_duration_s: number;
 }
 
-export type ClipMode = "all_kills" | "multi_kills" | "best_moments" | "custom" | "every_eligible" | "match_recap";
+export type ClipMode = "all_kills" | "multi_kills" | "best_moments" | "custom" | "every_eligible" | "match_recap" | "full_match";
 export type Grouping = "individual" | "grouped" | "both";
 export type PovSelection =
   | { type: "all_enemies" }
@@ -109,6 +111,8 @@ export interface PlanSettings {
   max_clips: number | null;
   custom: { min_kills: number; headshot_only: boolean; weapons: string[]; rounds: number[] };
   excluded?: string[];
+  /** Full-match camera timing. */
+  director?: { lead_kill_s: number; lead_death_s: number; min_shot_s: number };
 }
 
 // (PlanSettings.excluded is per-match UI state, sent with each plan request)

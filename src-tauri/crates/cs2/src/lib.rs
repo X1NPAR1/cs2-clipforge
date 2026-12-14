@@ -66,6 +66,8 @@ pub struct Segment {
     pub end_tick: i32,
     /// The POV player's own crosshair code from the demo (applied when no fixed code is set).
     pub crosshair: Option<String>,
+    /// Camera cuts while recording: (tick, spec target, that player's crosshair code).
+    pub switches: Vec<(i32, String, Option<String>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -197,11 +199,11 @@ pub fn build_cfgs(cfg: &SessionConfig, session_id: &str) -> Vec<(String, String)
         // A fixed code from Settings wins; otherwise the POV player's own code read from the demo
         // is applied explicitly (the observer-crosshair sync is unreliable in GOTV demos). Without
         // either, CS2's observer crosshair shows whatever the demo provides.
-        let code = cfg.crosshair_code.as_deref().or(s.crosshair.as_deref());
-        let xhair = match code {
+        let xhair_for = |own: Option<&str>| match cfg.crosshair_code.as_deref().or(own) {
             Some(c) => format!("; crosshair 1; cl_show_observer_crosshair 0; apply_crosshair_code {}", c.replace(['"', ';', ' '], "")),
             None => "; crosshair 1; cl_show_observer_crosshair 2".to_string(),
         };
+        let xhair = xhair_for(s.crosshair.as_deref());
         let lock = format!("spec_mode 1; spec_player {}; spec_show_xray 0; {hud}{xhair}", quote(&s.spec_target));
         let next = if i + 1 < cfg.segments.len() { format!("exec clipforge_{session_id}_{}", i + 1) } else { "quit".into() };
         let name = cfg.out_dir.join(&s.name).display().to_string().replace('\\', "/");
@@ -211,6 +213,14 @@ pub fn build_cfgs(cfg: &SessionConfig, session_id: &str) -> Vec<(String, String)
             format!("mirv_cmd addAtTick {} \"{}\"", seek + 16, lock),
             format!("mirv_cmd addAtTick {} \"{}\"", (s.start_tick - 8).max(seek + 20), lock),
             format!("mirv_cmd addAtTick {} \"mirv_streams record start\"", s.start_tick),
+            // Director cuts during the take (full-match recording).
+            s.switches
+                .iter()
+                .filter(|(t, _, _)| *t > s.start_tick && *t < s.end_tick)
+                .map(|(t, who, own)| format!("mirv_cmd addAtTick {t} \"spec_mode 1; spec_player {}{}\"", quote(who), xhair_for(own.as_deref())))
+                .collect::<Vec<_>>()
+                .join("
+"),
             format!("mirv_cmd addAtTick {} \"mirv_streams record end\"", s.end_tick),
             format!("mirv_cmd addAtTick {} \"{}\"", s.end_tick + 8, next),
             format!("demo_gototick {seek}"),
@@ -409,8 +419,8 @@ mod tests {
             tick_rate: 64.0,
             crosshair_code: None,
             segments: vec![
-                Segment { name: "a".into(), spec_target: "5".into(), start_tick: 5000, end_tick: 5600, crosshair: None },
-                Segment { name: "b".into(), spec_target: "7".into(), start_tick: 4900, end_tick: 5300, crosshair: Some("CSGO-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE".into()) },
+                Segment { name: "a".into(), spec_target: "5".into(), start_tick: 5000, end_tick: 5600, crosshair: None, switches: vec![] },
+                Segment { name: "b".into(), spec_target: "7".into(), start_tick: 4900, end_tick: 5300, crosshair: Some("CSGO-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE".into()), switches: vec![(5000, "9".into(), None)] },
             ],
         }
     }
