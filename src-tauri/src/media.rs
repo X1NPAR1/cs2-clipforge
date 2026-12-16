@@ -72,6 +72,29 @@ pub fn finalize(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, enco
     finalize_with_hud(ffmpeg, take, out, r, encoder, None)
 }
 
+/// Draws the fixed crosshair (CS2 ignores crosshair settings in demo playback, so the game's
+/// own is turned off and this one is drawn at the centre). Empty when the POV's own is kept.
+fn crosshair_filter(r: &RenderSettings) -> String {
+    let Some(code) = r.crosshair() else { return String::new() };
+    let (cr, cg, cb) = crate::settings::crosshair_rgb(&code).unwrap_or((0, 255, 0));
+    let s = r.height as f32 / 1080.0;
+    let px = |v: f32| ((v * s).round() as i32).max(1);
+    let (len, th, gap) = (px(9.0), px(2.0), px(4.0));
+    let o = px(1.0);
+    let mut f = String::new();
+    let mut bx = |x: String, y: String, w: i32, h: i32, c: &str| f.push_str(&format!(",drawbox=x={x}:y={y}:w={w}:h={h}:color={c}:t=fill"));
+    let col = format!("0x{cr:02x}{cg:02x}{cb:02x}");
+    for pass in 0..2 {
+        let (e, c) = if pass == 0 { (o, "black@0.8") } else { (0, col.as_str()) };
+        // Left, right, top, bottom arms.
+        bx(format!("iw/2-{}", gap + len + e), format!("ih/2-{}", th / 2 + e), len + 2 * e, th + 2 * e, c);
+        bx(format!("iw/2+{}", gap - e), format!("ih/2-{}", th / 2 + e), len + 2 * e, th + 2 * e, c);
+        bx(format!("iw/2-{}", th / 2 + e), format!("ih/2-{}", gap + len + e), th + 2 * e, len + 2 * e, c);
+        bx(format!("iw/2-{}", th / 2 + e), format!("ih/2+{}", gap - e), th + 2 * e, len + 2 * e, c);
+    }
+    f
+}
+
 /// Like [`finalize`], with an optional 1920×1080 RGBA frame stream (30 fps) overlaid on top.
 pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSettings, encoder: &str, hud: Option<(&mut dyn Iterator<Item = Vec<u8>>, u32, u32)>) -> Result<(), String> {
     let video = take.join("video.mp4");
@@ -92,7 +115,7 @@ pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSetti
         );
         args.extend([
             "-filter_complex".into(),
-            format!("[0:v]scale={w}:{h}:flags=lanczos,setsar=1[b];[{hud_input}:v]scale={w}:{h},format=rgba[o];[b][o]overlay=0:0:eof_action=pass:format=auto[v]", w = r.width, h = r.height),
+            format!("[0:v]scale={w}:{h}:flags=lanczos,setsar=1[b];[{hud_input}:v]scale={w}:{h},format=rgba[o];[b][o]overlay=0:0:eof_action=pass:format=auto{xh}[v]", w = r.width, h = r.height, xh = crosshair_filter(r)),
             "-map".into(),
             "[v]".into(),
         ]);
@@ -104,7 +127,7 @@ pub fn finalize_with_hud(ffmpeg: &Path, take: &Path, out: &Path, r: &RenderSetti
     }
     // Exact output size (captures below 720p are downscaled here).
     if hud.is_none() {
-        args.extend(["-vf".into(), format!("scale={}:{}:flags=lanczos,setsar=1", r.width, r.height)]);
+        args.extend(["-vf".into(), format!("scale={}:{}:flags=lanczos,setsar=1{}", r.width, r.height, crosshair_filter(r))]);
     }
     args.extend(["-c:v".into(), encoder.into()]);
     args.extend(quality_args(encoder, r.crf));
@@ -433,5 +456,15 @@ mod tests {
         r2.codec = Codec::H265;
         r2.width = 1280;
         assert_eq!(validate(&p, 15.516, &r2, 0.0).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod xh_tests {
+    #[test]
+    fn crosshair_filter_default() {
+        let r = crate::settings::AppSettings::defaults("x").render;
+        println!("XH{}", super::crosshair_filter(&r));
+        assert_eq!(crate::settings::crosshair_rgb(crate::settings::DEFAULT_CROSSHAIR), Some((0, 255, 0)));
     }
 }

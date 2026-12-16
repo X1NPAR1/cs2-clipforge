@@ -81,6 +81,14 @@ export function onHltvDone(cb: (r: { ok: boolean; matched?: number; error?: stri
   return listen<{ ok: boolean; matched?: number; error?: string }>("hltv-done", (e) => cb(e.payload));
 }
 
+export function onToolProgress(cb: (p: { tool: string; received: number; total: number }) => void): Promise<UnlistenFn> {
+  return listen<{ tool: string; received: number; total: number }>("tool-progress", (e) => cb(e.payload));
+}
+
+export function onToolsAutoInstall(cb: (running: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>("tools-auto-install", (e) => cb(e.payload));
+}
+
 export function onJobUpdate(cb: (job: Job) => void): Promise<UnlistenFn> {
   return listen<Job>("job-update", (e) => cb(e.payload));
 }

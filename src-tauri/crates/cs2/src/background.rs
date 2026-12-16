@@ -77,10 +77,38 @@ mod imp {
             run().unwrap_or(false)
         }
     }
+
+    /// Windows remembers a per-app mute for the game's exe (audio policy store), so the mute set
+    /// while recording would carry over to normal play. Clears it for cs2.exe on every device,
+    /// leaving the user's own per-app volume as it is.
+    pub fn unmute_saved() {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+        use winreg::RegKey;
+        const STORE: &str = r"Software\Microsoft\Internet Explorer\LowRegistry\Audio\PolicyConfig\PropertyStore";
+        const PROPS: &str = "{219ED5A0-9CBF-4F3A-B927-37C9E5C5F14F}";
+        let Ok(store) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(STORE, KEY_READ) else { return };
+        for name in store.enum_keys().flatten() {
+            let Ok(k) = store.open_subkey_with_flags(&name, KEY_READ) else { continue };
+            let id: String = k.get_value("").unwrap_or_default();
+            if !id.to_ascii_lowercase().contains(r"\cs2.exe") {
+                continue;
+            }
+            let Ok(p) = k.open_subkey_with_flags(PROPS, KEY_READ | KEY_SET_VALUE) else { continue };
+            if let Ok(mut v) = p.get_raw_value("5") {
+                // PROPVARIANT VT_BOOL: type 11, value at byte 8 (0 = not muted).
+                if v.bytes.len() >= 10 && v.bytes[0] == 11 && v.bytes[8..10] != [0, 0] {
+                    v.bytes[8] = 0;
+                    v.bytes[9] = 0;
+                    let _ = p.set_raw_value("5", &v);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
+    pub fn unmute_saved() {}
     pub fn foreground() -> isize {
         0
     }
@@ -92,4 +120,4 @@ mod imp {
     }
 }
 
-pub use imp::{foreground, mute, send_to_back};
+pub use imp::{foreground, mute, send_to_back, unmute_saved};

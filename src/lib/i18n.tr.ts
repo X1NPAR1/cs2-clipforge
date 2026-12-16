@@ -138,6 +138,7 @@ export const tr: Record<string, string> = {
   "Trim in editor": "Düzenleyicide kırp",
   "Trimming saves a new file; the original is kept.": "Kırpma yeni dosya kaydeder; orijinal korunur.",
   "Update available": "Güncelleme mevcut",
+  "Installing required tools": "Gerekli araçlar kuruluyor",
   Updates: "Güncellemeler",
   "Updating…": "Güncelleniyor…",
   "Used to preselect you in every match": "Her maçta seni otomatik seçmek için kullanılır",

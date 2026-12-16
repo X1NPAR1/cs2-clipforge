@@ -16,6 +16,27 @@ pub const SCRIPT: &str = r#"
   if (location.hostname.indexOf('hltv.org') < 0) return;
   var tries = 0;
   function abs(u) { try { return new URL(u, location.href).href; } catch (e) { return ''; } }
+  // Images can only be read from inside the page (the image CDN refuses outside requests),
+  // so each is fetched here, scaled down on a canvas and sent as a PNG data URL.
+  function shrink(url, size) {
+    return new Promise(function (res) {
+      if (!url) return res('');
+      var im = new Image();
+      im.crossOrigin = 'anonymous';
+      im.onload = function () {
+        try {
+          var s = Math.min(1, size / Math.max(im.naturalWidth, im.naturalHeight));
+          var c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(im.naturalWidth * s));
+          c.height = Math.max(1, Math.round(im.naturalHeight * s));
+          c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+          res(c.toDataURL('image/png'));
+        } catch (e) { res(''); }
+      };
+      im.onerror = function () { res(''); };
+      im.src = url;
+    });
+  }
   function grab() {
     var out = { teams: [] };
     var lineups = document.querySelectorAll('.lineups .lineup');
@@ -24,17 +45,21 @@ pub const SCRIPT: &str = r#"
       var logoEl = l.querySelector('.box-headline img.logo') || l.querySelector('img.logo');
       var team = { name: nameEl ? nameEl.textContent.trim() : '', logo: logoEl ? abs(logoEl.getAttribute('src')) : '', players: [] };
       var cells = l.querySelectorAll('td.player');
+      var photos = [].slice.call(l.querySelectorAll('img.player-photo, img.player-picture')).map(function (i) { return abs(i.getAttribute('src')); });
+      var idx = 0;
       cells.forEach(function (c) {
         var nick = c.querySelector('.text-ellipsis');
         var flag = c.querySelector('img.flag');
         var pic = c.querySelector('img.player-picture');
         if (!nick || !nick.textContent.trim()) return;
+        var photoUrl = pic ? abs(pic.getAttribute('src')) : (photos[idx] || '');
+        idx++;
         var cc = '';
         if (flag) {
           var m = (flag.getAttribute('src') || '').match(/\/([A-Za-z]{2})\.gif/);
           if (m) cc = m[1].toLowerCase();
         }
-        team.players.push({ nick: nick.textContent.trim(), country: cc, country_name: flag ? (flag.getAttribute('title') || '') : '', photo: pic ? abs(pic.getAttribute('src')) : '' });
+        team.players.push({ nick: nick.textContent.trim(), country: cc, country_name: flag ? (flag.getAttribute('title') || '') : '', photo: photoUrl });
       });
       if (team.name) out.teams.push(team);
     });
@@ -52,7 +77,14 @@ pub const SCRIPT: &str = r#"
     var d = grab();
     var ok = d.teams.length >= 2 && d.teams.every(function (t) { return t.players.length >= 5; });
     if (ok || tries > 120) {
-      location.href = 'https://__HOST__/r#' + encodeURIComponent(JSON.stringify(d));
+      var jobs = [];
+      d.teams.forEach(function (t) {
+        jobs.push(shrink(t.logo, 192).then(function (u) { t.logo_data = u; }));
+        t.players.forEach(function (p) { jobs.push(shrink(p.photo, 220).then(function (u) { p.photo_data = u; })); });
+      });
+      Promise.all(jobs).then(function () {
+        location.href = 'https://__HOST__/r#' + encodeURIComponent(JSON.stringify(d));
+      });
       return;
     }
     setTimeout(tick, 1000);
@@ -71,6 +103,9 @@ pub struct HPlayer {
     pub country_name: String,
     #[serde(default)]
     pub photo: String,
+    /// PNG data URL read inside the page.
+    #[serde(default)]
+    pub photo_data: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,6 +113,8 @@ pub struct HTeam {
     pub name: String,
     #[serde(default)]
     pub logo: String,
+    #[serde(default)]
+    pub logo_data: String,
     #[serde(default)]
     pub players: Vec<HPlayer>,
 }
@@ -94,6 +131,14 @@ pub fn valid_match_url(u: &str) -> bool {
 
 fn image_host_ok(u: &str) -> bool {
     reqwest::Url::parse(u).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with("hltv.org")))
+}
+
+/// Bytes of a `data:image/...;base64,` URL.
+fn data_url(u: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let b64 = u.strip_prefix("data:image/")?.split_once(";base64,")?.1;
+    let v = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    (v.len() < 4_000_000).then_some(v)
 }
 
 fn fetch(u: &str) -> Option<Vec<u8>> {
@@ -131,7 +176,7 @@ pub fn apply(app_data: &Path, match_id: &str, players: &[(SteamId, String, Optio
             if let Some(cc) = cc {
                 m.countries.insert(sid.to_string(), cc);
             }
-            if let Some(bytes) = (!hp.photo.is_empty()).then(|| fetch(&hp.photo)).flatten() {
+            if let Some(bytes) = data_url(&hp.photo_data).or_else(|| (!hp.photo.is_empty()).then(|| fetch(&hp.photo)).flatten()) {
                 if meta::decode_logo(&bytes, 64).is_some() {
                     let f = format!("{sid}.img");
                     if std::fs::write(dir.join("photos").join(&f), &bytes).is_ok() {
@@ -152,7 +197,7 @@ pub fn apply(app_data: &Path, match_id: &str, players: &[(SteamId, String, Optio
         } else {
             team_t_start.to_string()
         };
-        if let Some(bytes) = (!team.logo.is_empty()).then(|| fetch(&team.logo)).flatten() {
+        if let Some(bytes) = data_url(&team.logo_data).or_else(|| (!team.logo.is_empty()).then(|| fetch(&team.logo)).flatten()) {
             if meta::decode_logo(&bytes, 64).is_some() {
                 let f = format!("{}.img", meta::norm(&demo_team));
                 if std::fs::write(dir.join("logos").join(&f), &bytes).is_ok() {

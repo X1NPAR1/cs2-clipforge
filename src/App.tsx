@@ -7,7 +7,7 @@ import { NAV, Shell } from "./components/Shell";
 import { Button, ErrorBanner, Progress, Spinner } from "./components/ui";
 import { useImport } from "./features/matches/MatchList";
 import { checkForUpdates, type UpdateStatus } from "./features/updater/updater";
-import { onClipCreated, onJobUpdate } from "./lib/ipc";
+import { onClipCreated, onJobUpdate, onToolProgress, onToolsAutoInstall } from "./lib/ipc";
 import { addFullMatchProject } from "./pages/Editor";
 import { Clips } from "./pages/Clips";
 import { Editor } from "./pages/Editor";
@@ -35,6 +35,24 @@ function UpdateBanner({ status, onClose }: { status: UpdateStatus; onClose: () =
       )}
       {status.state === "available" && <Button variant="primary" icon={Download} className="mt-3 w-full" onClick={status.install}>{t("Install and restart")}</Button>}
       {status.state === "downloading" && <div className="mt-3"><Progress value={status.progress} /></div>}
+    </div>
+  );
+}
+
+/** Tools download started by the installer's "install the required tools" box. */
+function ToolsBanner() {
+  const [p, setP] = useState<{ tool: string; received: number; total: number } | null>(null);
+  useEffect(() => {
+    const a = onToolProgress(setP);
+    const b = onToolsAutoInstall((running) => { if (!running) setP(null); });
+    return () => { a.then((f) => f()); b.then((f) => f()); };
+  }, []);
+  if (!p) return null;
+  return (
+    <div className="fixed left-5 bottom-5 z-40 w-80 rounded-xl border border-line bg-s1 p-4 shadow-2xl">
+      <p className="text-[14px] font-semibold">{t("Installing required tools")}</p>
+      <p className="mt-1 text-[13px] text-muted">{p.tool}</p>
+      <div className="mt-3"><Progress value={p.total ? p.received / p.total : 0} /></div>
     </div>
   );
 }
@@ -120,6 +138,7 @@ export default function App() {
         </div>
       )}
       {imp.error && <div className="fixed bottom-5 left-1/2 z-50 w-[480px] -translate-x-1/2"><ErrorBanner message={imp.error} /></div>}
+      <ToolsBanner />
       {update && <UpdateBanner status={update} onClose={() => setUpdate(null)} />}
     </RTooltip.Provider>
   );

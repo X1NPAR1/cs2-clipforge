@@ -298,9 +298,6 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
                   <Switch label={t("Broadcast HUD")} checked={!!r.broadcast_hud} onChange={(broadcast_hud) => setRender({ broadcast_hud })} />
                 </Row>
                 {r.broadcast_hud && match && <HltvRow matchId={match.id} />}
-                <Row icon={Eye} title={t("X-ray")} hint={t("See players through walls while recording")}>
-                  <Switch label={t("X-ray")} checked={!!r.xray} onChange={(xray) => setRender({ xray })} />
-                </Row>
                 <Row icon={Skull} title={t("Kill feed")} hint={r.killfeed === "persistent" ? t("Kills stay on screen for the whole clip") : r.killfeed === "normal" ? t("Kills fade like in-game") : t("No kill feed")}>
                   <div className="w-36 shrink-0">
                   <Select
@@ -439,6 +436,16 @@ export function GeneratePanel({ match }: { match: MatchDetail | null }) {
       </div>
       <div className="border-t border-line p-4">
         {startError && <div className="mb-3"><ErrorBanner message={startError} /></div>}
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Eye size={16} className="shrink-0 text-muted" />
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium">{t("X-ray")}</div>
+              <div className="truncate text-[12px] text-muted">{t("See players through walls while recording")}</div>
+            </div>
+          </div>
+          <Switch label={t("X-ray")} checked={!!r.xray} onChange={(xray) => setRender({ xray })} />
+        </div>
         <Button variant="primary" size="lg" icon={Play} className="w-full" disabled={!plan || plan.clips.length === 0} loading={starting} onClick={start}>
           {t("Start Clipping")}
         </Button>

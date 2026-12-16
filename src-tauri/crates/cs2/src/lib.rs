@@ -203,11 +203,14 @@ pub fn build_cfgs(cfg: &SessionConfig, session_id: &str) -> Vec<(String, String)
         // is applied explicitly (the observer-crosshair sync is unreliable in GOTV demos). Without
         // either, CS2's observer crosshair shows whatever the demo provides.
         let xhair_for = |own: Option<&str>| match cfg.crosshair_code.as_deref().or(own) {
+            // Demo playback ignores crosshair settings: the game's is hidden and the app draws the
+            // fixed one on the video.
+            Some(_) if cfg.crosshair_code.is_some() => "; crosshair 0; cl_show_observer_crosshair 0".to_string(),
             Some(c) => format!("; crosshair 1; cl_show_observer_crosshair 0; apply_crosshair_code {}", c.replace(['"', ';', ' '], "")),
             None => "; crosshair 1; cl_show_observer_crosshair 2".to_string(),
         };
         let xhair = xhair_for(s.crosshair.as_deref());
-        let lock = format!("spec_mode 1; spec_player {}; spec_show_xray 0; {hud}{xhair}", quote(&s.spec_target));
+        let lock = format!("spec_mode 1; spec_player {}; {hud}{xhair}", quote(&s.spec_target));
         let next = if i + 1 < cfg.segments.len() { format!("exec clipforge_{session_id}_{}", i + 1) } else { "quit".into() };
         let name = cfg.out_dir.join(&s.name).display().to_string().replace('\\', "/");
         let lines = [
@@ -254,23 +257,59 @@ fn backup_root() -> PathBuf {
     std::env::temp_dir().join("clipforge-cfg-backup")
 }
 
+fn set_readonly(p: &Path, ro: bool) {
+    if let Ok(m) = std::fs::metadata(p) {
+        let mut perm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(ro);
+        let _ = std::fs::set_permissions(p, perm);
+    }
+}
+
+/// Puts every backed-up file back (writable again) and removes setting files CS2 created
+/// during the session.
+fn restore_dir(dir: &Path, saved: &Path) -> std::io::Result<()> {
+    let names: std::collections::HashSet<_> = std::fs::read_dir(saved)?.flatten().map(|e| e.file_name()).collect();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name();
+            if is_user_setting(&n.to_string_lossy()) {
+                set_readonly(&e.path(), false);
+                if !names.contains(&n) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    for n in &names {
+        let orig = dir.join(n);
+        set_readonly(&orig, false);
+        std::fs::copy(saved.join(n), &orig)?;
+    }
+    Ok(())
+}
+
 pub fn recover_pending_backup(tools: &Tools) {
+    background::unmute_saved();
     let root = backup_root();
     if !root.join("pending").is_file() {
         return;
     }
-    for (i, d) in tools.user_cfg_dirs().iter().enumerate() {
-        if let Ok(rd) = std::fs::read_dir(root.join(i.to_string())) {
-            for e in rd.flatten() {
-                let _ = std::fs::copy(e.path(), d.join(e.file_name()));
-            }
-        }
+    let ok = tools.user_cfg_dirs().iter().enumerate().all(|(i, d)| {
+        let saved = root.join(i.to_string());
+        !saved.is_dir() || restore_dir(d, &saved).is_ok()
+    });
+    if ok {
+        let _ = std::fs::remove_file(root.join("pending"));
     }
-    let _ = std::fs::remove_file(root.join("pending"));
 }
 
+/// Snapshot of the user's CS2 settings taken before a session. The files are made read-only
+/// while recording, so CS2 cannot save the recording convars and Steam Cloud never receives
+/// them; afterwards everything is put back exactly as it was.
 pub struct UserConfigBackup {
-    files: Vec<(PathBuf, PathBuf)>,
+    dir: PathBuf,
+    saved: PathBuf,
 }
 
 impl UserConfigBackup {
@@ -281,20 +320,19 @@ impl UserConfigBackup {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
                 if is_user_setting(&name) && e.path().is_file() {
-                    let dst = backup_dir.join(&name);
-                    std::fs::copy(e.path(), &dst)?;
-                    files.push((e.path(), dst));
+                    std::fs::copy(e.path(), backup_dir.join(&name))?;
+                    files.push(e.path());
                 }
             }
         }
-        Ok(Self { files })
+        for f in &files {
+            set_readonly(f, true);
+        }
+        Ok(Self { dir: cfg_dir.to_path_buf(), saved: backup_dir.to_path_buf() })
     }
 
     pub fn restore(&self) -> std::io::Result<()> {
-        for (orig, saved) in &self.files {
-            std::fs::copy(saved, orig)?;
-        }
-        Ok(())
+        restore_dir(&self.dir, &self.saved)
     }
 }
 
@@ -334,18 +372,34 @@ pub fn record(tools: &Tools, cfg: &SessionConfig, session_id: &str, cancel: &dyn
     let cfg_dir = tools.cs2_cfg_dir();
     let root = backup_root();
     let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("pending"), "")?;
     let backups = tools
         .user_cfg_dirs()
         .iter()
         .enumerate()
         .map(|(i, d)| UserConfigBackup::take(d, &root.join(i.to_string())))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    std::fs::write(root.join("pending"), "")?;
+        .collect::<std::io::Result<Vec<_>>>();
+    let backups = match backups {
+        Ok(b) => b,
+        Err(e) => {
+            recover_pending_backup(tools);
+            return Err(e.into());
+        }
+    };
     let files = build_cfgs(cfg, session_id);
     for (name, body) in &files {
         std::fs::write(cfg_dir.join(name), body)?;
     }
     let cleanup = || {
+        // The recording CS2 (-insecure) never stays open, and must be gone before the
+        // settings are put back or it could overwrite them on exit.
+        kill_cs2();
+        let t = Instant::now();
+        while cs2_running() && t.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        background::unmute_saved();
         for (name, _) in &files {
             let _ = std::fs::remove_file(cfg_dir.join(name));
         }
@@ -430,20 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn backs_up_and_restores_user_config() {
-        let dir = std::env::temp_dir().join(format!("cf-cfg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("cs2_user_convars_0_slot0.vcfg"), "orig").unwrap();
-        std::fs::write(dir.join("autoexec.cfg"), "keep").unwrap();
-        let b = UserConfigBackup::take(&dir, &dir.join("bk")).unwrap();
-        std::fs::write(dir.join("cs2_user_convars_0_slot0.vcfg"), "polluted").unwrap();
-        b.restore().unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("cs2_user_convars_0_slot0.vcfg")).unwrap(), "orig");
-        assert_eq!(b.files.len(), 1, "autoexec.cfg is not touched");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn launch_args_are_insecure_and_offline() {
         let t = Tools { hlae: "C:/h/HLAE.exe".into(), ffmpeg: "C:/f/ffmpeg.exe".into(), cs2_exe: "C:/cs/game/bin/win64/cs2.exe".into(), steam_dir: None };
         let a = hlae_args(&t, &cfg(), "x");
@@ -470,5 +510,30 @@ mod tests {
         let mut c = cfg();
         c.show_hud = true;
         assert!(build_cfgs(&c, "x")[1].1.contains("cl_draw_only_deathnotices 0"));
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn backup_locks_and_restores_exactly() {
+        let base = std::env::temp_dir().join(format!("cf-bk-{}", std::process::id()));
+        let (dir, saved) = (base.join("cfg"), base.join("saved"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, b) in [("cs2_user_convars_0_slot0.vcfg", "crosshair true"), ("cs2_user_convars_0_slot0.vcfg_lastclouded", "crosshair true"), ("cs2_video.txt", "1280"), ("autoexec.cfg", "mine")] {
+            std::fs::write(dir.join(n), b).unwrap();
+        }
+        let b = UserConfigBackup::take(&dir, &saved).unwrap();
+        assert!(std::fs::metadata(dir.join("cs2_video.txt")).unwrap().permissions().readonly());
+        assert!(std::fs::write(dir.join("cs2_user_convars_0_slot0.vcfg"), "crosshair false").is_err());
+        std::fs::write(dir.join("cs2_user_keys_0_slot9.vcfg"), "new").unwrap();
+        b.restore().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("cs2_user_convars_0_slot0.vcfg")).unwrap(), "crosshair true");
+        assert!(!std::fs::metadata(dir.join("cs2_video.txt")).unwrap().permissions().readonly());
+        assert!(!dir.join("cs2_user_keys_0_slot9.vcfg").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("autoexec.cfg")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

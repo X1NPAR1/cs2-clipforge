@@ -79,6 +79,25 @@ impl RenderSettings {
     }
 }
 
+/// Colour stored in a `CSGO-…` share code (red, green, blue).
+pub fn crosshair_rgb(code: &str) -> Option<(u8, u8, u8)> {
+    const D: &str = "ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789";
+    let chars: String = code.strip_prefix("CSGO-")?.chars().filter(|c| *c != '-').collect();
+    if chars.len() != 25 {
+        return None;
+    }
+    let mut b = [0u8; 18];
+    for ch in chars.chars().rev() {
+        let mut carry = D.find(ch)? as u32;
+        for x in b.iter_mut().rev() {
+            let v = *x as u32 * 57 + carry;
+            *x = v as u8;
+            carry = v >> 8;
+        }
+    }
+    (b[0] as u32 == b[1..].iter().map(|x| *x as u32).sum::<u32>() % 256).then_some((b[3], b[4], b[5]))
+}
+
 fn default_language() -> String {
     "en".into()
 }

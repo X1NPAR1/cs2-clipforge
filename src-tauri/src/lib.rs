@@ -713,6 +713,32 @@ pub fn run() {
             let app_data = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&app_data)?;
             init_logging(&app.path().app_log_dir().unwrap_or_else(|_| app_data.join("logs")));
+            // The installer's "install the required tools" box leaves this flag.
+            let flag = app_data.join("install-tools.flag");
+            if flag.is_file() {
+                let (handle, tools_dir, roots) = (app.handle().clone(), app_data.join("tools"), env::tool_roots(&app_data, None));
+                std::thread::spawn(move || {
+                    let mut which = vec![];
+                    if env::find_hlae(&roots).is_none() {
+                        which.push("hlae");
+                    }
+                    if env::find_ffmpeg(&roots).is_none() {
+                        which.push("ffmpeg");
+                    }
+                    let _ = handle.emit("tools-auto-install", true);
+                    let ok = tools::install(&handle, &tools_dir, &which).is_ok();
+                    if ok {
+                        let _ = std::fs::remove_file(&flag);
+                    }
+                    let _ = handle.emit("tools-auto-install", false);
+                });
+            }
+            // A crash mid-recording leaves the user's CS2 settings locked; put them back now.
+            if let Some(cs2_exe) = env::cs2_exe() {
+                if !env::cs2_running() {
+                    clipforge_cs2::recover_pending_backup(&clipforge_cs2::Tools { hlae: Default::default(), ffmpeg: Default::default(), cs2_exe, steam_dir: env::steam_path() });
+                }
+            }
             let videos = app.path().video_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| app_data.display().to_string());
             let state = AppState {
                 db: db::Db::open(&app_data.join("clipforge.db"))?,
